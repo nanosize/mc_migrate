@@ -10,6 +10,7 @@ $engineFolder = if ($architecture -eq 'ARM64') { 'arm64' } else { 'x86' }
 $chunker = Join-Path $PSScriptRoot "engine\$engineFolder\chunker-cli.exe"
 $worker = Join-Path $PSScriptRoot 'Convert.ps1'
 $documents = [Environment]::GetFolderPath('MyDocuments')
+$javaSaves = Join-Path $env:APPDATA '.minecraft\saves'
 $candidates = @(
     (Join-Path $env:APPDATA 'Minecraft Education Edition\games\com.mojang\minecraftWorlds')
     (Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.MinecraftEducationEdition_8wekyb3d8bbwe\LocalState\games\com.mojang\minecraftWorlds')
@@ -17,7 +18,7 @@ $candidates = @(
 
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Minecraft ワールド変換 | Java 1.21.4'
-$form.ClientSize = New-Object Drawing.Size(760, 470)
+$form.ClientSize = New-Object Drawing.Size(760, 525)
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.StartPosition = 'CenterScreen'
@@ -35,14 +36,33 @@ $education = Add-Control RadioButton '教育版の保存フォルダ' 16 12 220 
 $classroom = Add-Control RadioButton '生徒ごとの親フォルダ' 246 12 240 28
 $source = Add-Control ComboBox '' 16 50 610 30
 $browse = Add-Control Button '参照' 636 48 108 30
-$target = Add-Control Label '' 16 90 728 45
-$run = Add-Control Button '変換開始' 16 142 122 33
-$log = Add-Control TextBox '' 16 188 728 264
+$destinationMode = Add-Control ComboBox '' 16 90 610 30
+$destinationMode.DropDownStyle = 'DropDownList'
+$destinationMode.Items.AddRange(@('従来の保存先', 'Java版の標準 saves', '任意のフォルダ'))
+$destination = Add-Control TextBox '' 16 128 610 30
+$destinationBrowse = Add-Control Button '参照' 636 125 108 30
+$run = Add-Control Button '変換開始' 16 172 122 33
+$log = Add-Control TextBox '' 16 221 728 286
 $log.Multiline = $true
 $log.ReadOnly = $true
 $log.ScrollBars = 'Both'
 $log.WordWrap = $false
 $script:job = $null
+
+$script:customOutput = ''
+function Show-Output {
+    $custom = $destinationMode.SelectedIndex -eq 2
+    $destination.ReadOnly = -not $custom
+    $destinationBrowse.Enabled = $custom
+    $destination.Text = switch ($destinationMode.SelectedIndex) {
+        1 { $javaSaves }
+        2 { $script:customOutput }
+        default {
+            if ($education.Checked) { Join-Path $documents 'java-1.21.4' }
+            else { '各生徒フォルダ内の java-1.21.4' }
+        }
+    }
+}
 
 function Show-Mode {
     $log.Clear()
@@ -55,17 +75,20 @@ function Show-Mode {
             }
         }
         if ($source.Items.Count) { $source.SelectedIndex = 0 }
-        $target.Text = "出力先  $documents\java-1.21.4"
         if (-not $source.Items.Count) {
             $log.Text = '教育版の既定の保存先が見つかりません。「参照」で minecraftWorlds を選んでください。'
         }
-    } else {
-        $target.Text = '出力先  各生徒フォルダ内の java-1.21.4'
     }
+    Show-Output
 }
 
 $education.Add_CheckedChanged({ if ($education.Checked) { Show-Mode } })
 $classroom.Add_CheckedChanged({ if ($classroom.Checked) { Show-Mode } })
+$destinationMode.Add_SelectedIndexChanged({ Show-Output })
+$destination.Add_TextChanged({
+    if ($destinationMode.SelectedIndex -eq 2) { $script:customOutput = $destination.Text }
+})
+$destinationMode.SelectedIndex = 0
 $education.Checked = $true
 if (-not $source.Items.Count) { $classroom.Checked = $true }
 
@@ -78,6 +101,16 @@ $browse.Add_Click({
     } finally { $dialog.Dispose() }
 })
 
+$destinationBrowse.Add_Click({
+    $dialog = New-Object Windows.Forms.FolderBrowserDialog
+    try {
+        if (Test-Path -LiteralPath $destination.Text -PathType Container) {
+            $dialog.SelectedPath = $destination.Text
+        }
+        if ($dialog.ShowDialog($form) -eq 'OK') { $destination.Text = $dialog.SelectedPath }
+    } finally { $dialog.Dispose() }
+})
+$controls = @($run, $browse, $source, $education, $classroom, $destinationMode, $destination, $destinationBrowse)
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 400
 $timer.Add_Tick({
@@ -88,7 +121,8 @@ $timer.Add_Tick({
         $timer.Stop()
         Remove-Job -Job $script:job
         $script:job = $null
-        foreach ($control in @($run, $browse, $source, $education, $classroom)) { $control.Enabled = $true }
+        foreach ($control in $controls) { $control.Enabled = $true }
+        Show-Output
     }
 })
 $run.Add_Click({
@@ -101,9 +135,18 @@ $run.Add_Click({
         }
         $mode = if ($education.Checked) { 'Education' } else { 'Classroom' }
         $inputPath = (Get-Item -LiteralPath $source.Text).FullName
-        $script:job = Start-Job -FilePath $worker -ArgumentList $inputPath, $mode, $chunker, $documents
+        $selectedOutput = ''
+        if ($destinationMode.SelectedIndex -eq 1) {
+            $selectedOutput = $javaSaves
+        } elseif ($destinationMode.SelectedIndex -eq 2) {
+            if (-not (Test-Path -LiteralPath $destination.Text -PathType Container)) {
+                throw '保存先のフォルダを指定してください。'
+            }
+            $selectedOutput = (Get-Item -LiteralPath $destination.Text).FullName
+        }
+        $script:job = Start-Job -FilePath $worker -ArgumentList $inputPath, $mode, $chunker, $documents, $selectedOutput
         $log.Clear()
-        foreach ($control in @($run, $browse, $source, $education, $classroom)) { $control.Enabled = $false }
+        foreach ($control in $controls) { $control.Enabled = $false }
         $timer.Start()
     } catch { $log.AppendText($_.Exception.Message + [Environment]::NewLine) }
 })

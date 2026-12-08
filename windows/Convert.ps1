@@ -1,4 +1,4 @@
-﻿param([string]$Source, [string]$Mode, [string]$Chunker, [string]$LocalOutput)
+﻿param([string]$Source, [string]$Mode, [string]$Chunker, [string]$LocalOutput, [string]$SelectedOutput)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -24,22 +24,33 @@ function Get-WorldName($World) {
     return $World.Name
 }
 
+if ($SelectedOutput -and $Mode -eq 'Education') {
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $sourceRoot = [IO.Path]::GetFullPath($Source).TrimEnd($separator)
+    $outputRoot = [IO.Path]::GetFullPath($SelectedOutput).TrimEnd($separator)
+    if ($outputRoot.Equals($sourceRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        $outputRoot.StartsWith($sourceRoot + $separator, [StringComparison]::OrdinalIgnoreCase)) {
+        throw '教育版の保存フォルダの外に出力先を指定してください。'
+    }
+}
+
 $worlds = @(
     if ($Mode -eq 'Education') {
         Get-ChildItem -LiteralPath $Source -Directory | Where-Object {
             -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-BedrockWorld $_.FullName)
         } | ForEach-Object {
-            $editionFolder = Join-Path $LocalOutput 'java-1.21.4'
+            $editionFolder = if ($SelectedOutput) { $SelectedOutput } else { Join-Path $LocalOutput 'java-1.21.4' }
             [pscustomobject]@{ Input = $_.FullName; Output = (Join-Path $editionFolder (Get-WorldName $_)); Archive = $false }
         }
     } else {
         foreach ($student in (Get-ChildItem -LiteralPath $Source -Directory)) {
             if ($student.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-            $editionFolder = Join-Path $student.FullName 'java-1.21.4'
+            $editionFolder = if ($SelectedOutput) { $SelectedOutput } else { Join-Path $student.FullName 'java-1.21.4' }
             Get-ChildItem -LiteralPath $student.FullName -File | Where-Object {
                 $_.Extension -in '.mcworld', '.mkworld'
             } | ForEach-Object {
-                [pscustomobject]@{ Input = $_.FullName; Output = (Join-Path $editionFolder $_.BaseName); Archive = $true }
+                $name = if ($SelectedOutput) { "$($student.Name) - $($_.BaseName)" } else { $_.BaseName }
+                [pscustomobject]@{ Input = $_.FullName; Output = (Join-Path $editionFolder $name); Archive = $true }
             }
         }
     }
@@ -62,7 +73,7 @@ foreach ($world in $worlds) {
             if (($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                 -not (Test-JavaWorld $world.Output)) { throw '既存の出力先と衝突しています。' }
             $skipped++
-            Write-Output "スキップ $($world.Output)"
+            Write-Output "スキップ（既存） $($world.Output)"
             continue
         }
         Write-Output "変換中 $($world.Input)"
