@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MC-Migrate Windows 版の使い方</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #182b28;
+      --muted: #465c57;
+      --line: #cfded8;
+      --accent: #12634f;
+      --wash: #eef7f3;
+      --marker: #b91c1c;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f7faf8;
+      color: var(--ink);
+      font: 1rem/1.75 "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
+    }
+    main { max-width: 54rem; margin: 0 auto; padding: 2.25rem clamp(1rem, 4vw, 2.5rem); }
+    header { margin-bottom: 1.25rem; }
+    h1, h2, dt { line-height: 1.45; }
+    h1 { margin: 0; font-size: clamp(1.75rem, 5vw, 2.55rem); }
+    h2 { margin: 0; font-size: 1.2rem; }
+    dt { margin: 0; font-size: 1rem; font-weight: 700; }
+    p { margin: 0.4rem 0 0; }
+    a { color: var(--accent); text-underline-offset: 0.18em; }
+    code { font: 0.95em Consolas, monospace; overflow-wrap: anywhere; }
+    .start { padding: 0.85rem 1rem; border-left: 0.25rem solid var(--accent); border-radius: 0.25rem; background: var(--wash); }
+    .brief { color: var(--muted); font-size: 0.94rem; }
+    .guide-figure { max-width: 48.5rem; margin: 1.25rem 0 1.4rem; }
+    .screen {
+      position: relative;
+      aspect-ratio: 776 / 224;
+      overflow: hidden;
+      border-radius: 0.35rem;
+    }
+    .screen img { display: block; width: 100%; height: auto; }
+    .marker {
+      position: absolute;
+      left: 2.6%;
+      right: 2.7%;
+      height: 27.7%;
+      border: 2px solid var(--marker);
+      border-radius: 0.3rem;
+    }
+    .marker-source { top: 20.1%; }
+    .marker-destination { top: 49.6%; }
+    .marker-run { top: 78.1%; right: 86.9%; height: 14.3%; }
+    .number {
+      display: inline-grid;
+      place-items: center;
+      flex: none;
+      width: 1.55rem;
+      height: 1.55rem;
+      border-radius: 50%;
+      background: var(--marker);
+      color: #fff;
+      font-size: 0.9rem;
+      font-weight: 700;
+      print-color-adjust: exact;
+    }
+    .marker .number {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 1.25rem;
+      height: 1.25rem;
+      transform: translate(25%, -35%);
+      font-size: 0.78rem;
+    }
+    .marker-run span { transform: translate(85%, -35%); }
+    figcaption { margin-top: 0.45rem; }
+    .steps { display: grid; gap: 0.75rem; list-style: none; margin: 0; padding: 0; }
+    .steps > li { background: #fff; padding: 1rem clamp(0.9rem, 3vw, 1.25rem); border: 1px solid var(--line); border-radius: 0.5rem; }
+    .steps h2 { display: flex; align-items: center; gap: 0.55rem; }
+    dl { margin: 0.65rem 0 0; }
+    dl > div + div { border-top: 1px solid var(--line); margin-top: 0.6rem; padding-top: 0.6rem; }
+    dd { margin: 0.2rem 0 0; }
+    details { margin-top: 0.7rem; }
+    summary { color: var(--accent); font-weight: 700; cursor: pointer; }
+    .result { padding: 0.45rem 0.65rem; border-radius: 0.25rem; background: var(--wash); }
+    footer { margin-top: 1.5rem; }
+    .notes { margin: 0.45rem 0 0; padding-left: 1.2rem; }
+    .notes li + li { margin-top: 0.25rem; }
+
+    @media (max-width: 46rem) {
+      main { padding-top: 1.5rem; }
+    }
+    @media print {
+      body { background: white; }
+      main { max-width: none; padding: 0; }
+      figure, dl > div { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>MC-Migrate の使い方</h1>
+      <p>Minecraft 教育版のワールドを Java版 1.21.4 で遊べるように変換します。</p>
+    </header>
+
+    <section class="start" aria-labelledby="start">
+      <h2 id="start">まずアプリを開く</h2>
+      <p>教育版が開いていたら終了します。ZIP をすべて展開し、<strong><code>MC-Migrate.exe</code></strong> を開きます。</p>
+    </section>
+
+    <figure class="guide-figure">
+      <div class="screen">
+        <img src="README-screen.png" width="776" height="549" alt="生徒の提出ワールドを Java版の標準フォルダに保存する画面例。赤枠は変換元、保存方法、変換するボタンを示します。">
+        <div class="marker marker-source" aria-hidden="true"><span class="number">1</span></div>
+        <div class="marker marker-destination" aria-hidden="true"><span class="number">2</span></div>
+        <div class="marker marker-run" aria-hidden="true"><span class="number">3</span></div>
+      </div>
+      <figcaption class="brief">画面例では、生徒から集めたワールドを Java版の標準フォルダに保存します。</figcaption>
+    </figure>
+
+    <ol class="steps" role="list">
+      <li>
+        <h2><span class="number" aria-hidden="true">1</span> 変換元を選ぶ</h2>
+        <dl>
+          <div>
+            <dt>この PC の教育版にあるワールド</dt>
+            <dd>「教育版のワールドを自動で探す」を選びます。</dd>
+          </div>
+          <div>
+            <dt>自動で見つからないとき</dt>
+            <dd>「教育版の保存フォルダを選ぶ」に切り替え、「フォルダを選ぶ…」から <code>minecraftWorlds</code> を選びます。</dd>
+          </div>
+          <div>
+            <dt>生徒から集めた提出ファイル</dt>
+            <dd>「生徒のフォルダが並ぶ場所を選ぶ」を使います。たとえば <code>教室\生徒A\1.mcworld</code> がある場合は、<strong>「教室」フォルダ</strong>を選びます。<code>.mcworld</code> と <code>.mkworld</code> を変換できます。</dd>
+          </div>
+        </dl>
+      </li>
+      <li>
+        <h2><span class="number" aria-hidden="true">2</span> 保存先を決める</h2>
+        <p>この PC の Java版を標準設定で使っている場合は、選択済みの <strong>「Java版の標準フォルダに保存」</strong> のまま進みます。</p>
+        <details>
+          <summary>USB や別の場所に保存する場合</summary>
+          <dl>
+            <div>
+              <dt>保存フォルダを選ぶ</dt>
+              <dd>「フォルダを選ぶ…」から USB などの保存先を選びます。Java版で別のゲームディレクトリを使っている場合は、その中の <code>saves</code> を選びます。標準の保存先は <code>%APPDATA%\.minecraft\saves</code> です。</dd>
+            </div>
+            <div>
+              <dt>変換元に応じて保存</dt>
+              <dd>教育版は「ドキュメント」、生徒別の場合は各生徒のフォルダに <code>java-1.21.4</code> を作ります。</dd>
+            </div>
+          </dl>
+        </details>
+      </li>
+      <li>
+        <h2><span class="number" aria-hidden="true">3</span> 変換して Java版で開く</h2>
+        <p><strong>「変換する」</strong>を押します。画面下に保存先と結果が表示されます。</p>
+        <p class="result">表示例 <code>変換成功 1 件 / スキップ 0 件 / 失敗 0 件</code></p>
+        <p>標準フォルダに保存した場合は、<strong>Java版 1.21.4 → シングルプレイ</strong>からワールドを開きます。</p>
+      </li>
+    </ol>
+
+    <footer>
+      <p class="brief">元のワールドと保存済みのワールドはそのまま残ります。教育版固有のブロックやアイテムなどが引き継がれないことがあるため、授業の前に Java版で開いて確認してください。</p>
+      <details>
+        <summary>動作環境と保存時の補足</summary>
+        <ul class="notes brief">
+          <li>Intel・AMD の PC は x64 版、Windows on Arm の PC は ARM64 版を使います。画面の表示には Windows 10 / 11 の .NET Framework 4.8 を使います。</li>
+          <li>Chunker 1.21.0 と Java は同梱されています。変換時のネット接続や PowerShell・Python・Java の事前インストールは不要です。</li>
+          <li>生徒のワールドを一か所に保存すると、フォルダ名は「生徒名 - ファイル名」になります。</li>
+          <li>学校の端末でアプリの起動が制限されている場合は、端末の管理者に確認してください。</li>
+        </ul>
+      </details>
+      <p class="brief"><a href="https://github.com/HiveGamesOSS/Chunker/releases/tag/1.21.0">Chunker の配布元</a> · <a href="https://edusupport.minecraft.net/hc/en-us/articles/4404785703316-Location-of-World-Files">教育版の保存場所</a></p>
+    </footer>
+  </main>
+</body>
+</html>
