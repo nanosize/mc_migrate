@@ -1,8 +1,8 @@
 # MC-Migrate
 
-Minecraft 教育版のワールドを、Java版 1.21.4 で開けるように一括変換する Windows アプリです。
+Minecraft 教育版のワールドを、Java版 1.21.4 で開けるように一括変換する Windows・macOS 向けアプリです。
 
-## 使い方
+## Windowsでの使い方
 
 教育版が開いていたら終了します。Windows ポータブル版の ZIP をすべて展開し、**`MC-Migrate.exe`** を開きます。
 
@@ -21,6 +21,30 @@ Minecraft 教育版のワールドを、Java版 1.21.4 で開けるように一�
    「変換する」を押すと、画面下に保存先と結果が表示されます。標準フォルダに保存した場合は、**Java版 1.21.4 → シングルプレイ**からワールドを開けます。
 
 ZIP に入っている `README.html` は、展開後にオフラインで開けます。
+
+## macOSでの使い方
+
+リリースから Apple Silicon 用の `MC-Migrate-macOS-arm64.zip` または Intel 用の
+`MC-Migrate-macOS-x64.zip` を選びます。ZIP を展開し、`MC-Migrate.app` を開きます。
+macOS 13 以降が必要です。Chunker と変換用の Java を同梱し、オフラインで動きます。
+
+教育版を終了してから、変換元と保存先を選びます。Windows版と同じく、教育版のワールド
+フォルダの直接変換と、提出された `.mcworld` / `.mkworld` の一括変換に対応します。
+Java版の標準保存先は `~/Library/Application Support/minecraft/saves` です。
+
+配布版は Apple の公証を受けていません。初回起動がブロックされた場合は、
+ダウンロード元を確認のうえ、macOS が許可する環境で「システム設定」の
+「プライバシーとセキュリティ」から開きます。
+
+### macOS ポータブル版を作る
+
+Mac のコマンドライン開発ツールと Python 3 を使います。
+
+```sh
+python3 macos/build_portable.py
+```
+
+`dist` に Apple Silicon 版と Intel 版の ZIP が作られます。
 
 ## Windows ポータブル版を作る
 

@@ -1,0 +1,318 @@
+import AppKit
+
+private let files = FileManager.default
+private let edition = "java-1.21.4"
+private let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+private let documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
+private let saves = support.appendingPathComponent("minecraft/saves")
+private let educationPaths = [
+    "Minecraftpe/Games/com.mojang/minecraftWorlds",
+    "Minecraft Education Edition/games/com.mojang/minecraftWorlds"
+].map { support.appendingPathComponent($0) }
+
+func isDirectory(_ url: URL) -> Bool {
+    var directory: ObjCBool = false
+    return files.fileExists(atPath: url.path, isDirectory: &directory) && directory.boolValue
+}
+
+struct ConversionError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+struct World {
+    let input: URL
+    let output: URL
+    let archive: Bool
+}
+
+func children(_ url: URL) throws -> [URL] {
+    try files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isSymbolicLinkKey],
+                                 options: .skipsHiddenFiles)
+        .filter { try $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true }
+        .sorted { $0.path < $1.path }
+}
+
+func isWorld(_ url: URL, storage: String) -> Bool {
+    files.fileExists(atPath: url.appendingPathComponent("level.dat").path)
+        && isDirectory(url.appendingPathComponent(storage))
+}
+
+func discover(_ source: URL, classroom: Bool, destination: URL?) throws -> [World] {
+    if classroom {
+        return try children(source).filter(isDirectory).flatMap { student in
+            try children(student).filter {
+                !isDirectory($0) && ["mcworld", "mkworld"].contains($0.pathExtension.lowercased())
+            }.map { input in
+                let base = input.deletingPathExtension().lastPathComponent
+                let name = destination == nil ? base : "\(student.lastPathComponent) - \(base)"
+                let parent = destination ?? student.appendingPathComponent(edition)
+                return World(input: input, output: parent.appendingPathComponent(name), archive: true)
+            }
+        }
+    }
+    let parent = destination ?? documents.appendingPathComponent(edition)
+    let prefix = source.resolvingSymlinksInPath().standardizedFileURL.path
+    let target = parent.resolvingSymlinksInPath().standardizedFileURL.path
+    guard target != prefix && !target.hasPrefix(prefix + "/") else {
+        throw ConversionError("教育版の保存フォルダの外に保存先を指定してください。")
+    }
+    return try children(source).filter { isWorld($0, storage: "db") }.map { input in
+        let titleFile = input.appendingPathComponent("levelname.txt")
+        let title = (try? String(contentsOf: titleFile, encoding: .utf8))?
+            .components(separatedBy: .newlines).first ?? ""
+        let clean = title.replacingOccurrences(of: "[/:\\\\\\p{Cc}]", with: "_",
+                                               options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        let name = clean.isEmpty ? input.lastPathComponent : "\(clean.prefix(40)) [\(input.lastPathComponent)]"
+        return World(input: input, output: parent.appendingPathComponent(name), archive: false)
+    }
+}
+
+func run(_ program: URL, _ arguments: [String], log: URL) throws {
+    _ = files.createFile(atPath: log.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: log)
+    defer { handle.closeFile() }
+    let process = Process()
+    process.executableURL = program
+    process.arguments = arguments
+    process.standardOutput = handle
+    process.standardError = handle
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+        let data = (try? Data(contentsOf: log)) ?? Data()
+        let details = String(decoding: data.suffix(2500), as: UTF8.self)
+        throw ConversionError("終了コード \(process.terminationStatus)\n\(details)")
+    }
+}
+
+func convert(_ world: World, engine: URL) throws {
+    let parent = world.output.deletingLastPathComponent()
+    try files.createDirectory(at: parent, withIntermediateDirectories: true)
+    let work = parent.appendingPathComponent(".chunker-" + UUID().uuidString)
+    try files.createDirectory(at: work, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: work) }
+
+    var input = work.appendingPathComponent("input")
+    let output = work.appendingPathComponent("output")
+    let log = work.appendingPathComponent("conversion.log")
+    if world.archive {
+        try files.createDirectory(at: input, withIntermediateDirectories: false)
+        try run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-q", world.input.path, "-d", input.path], log: log)
+        let walker = files.enumerator(at: input, includingPropertiesForKeys: [.isSymbolicLinkKey],
+                                      options: .skipsHiddenFiles)
+        var roots = [URL]()
+        while let entry = walker?.nextObject() as? URL {
+            if try entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+                throw ConversionError("アーカイブにシンボリックリンクが含まれています。")
+            }
+            if entry.lastPathComponent == "level.dat" {
+                let folder = entry.deletingLastPathComponent()
+                if isWorld(folder, storage: "db") { roots.append(folder) }
+            }
+        }
+        guard roots.count == 1 else { throw ConversionError("ワールドが1個必要です。") }
+        input = roots[0]
+    } else {
+        try files.copyItem(at: world.input, to: input)
+    }
+
+    try run(engine, ["-i", input.path, "-f", "JAVA_1_21_4", "-o", output.path], log: log)
+    guard isWorld(output, storage: "region") else { throw ConversionError("変換結果が見つかりません。") }
+    try files.moveItem(at: output, to: world.output)
+}
+
+@discardableResult
+func batch(_ source: URL, classroom: Bool, destination: URL?, engine: URL,
+           report: (String) -> Void) throws -> Int {
+    let worlds = try discover(source, classroom: classroom, destination: destination)
+    guard !worlds.isEmpty else { throw ConversionError("対象のワールドがありません。") }
+    let names = Dictionary(grouping: worlds, by: { $0.output.path.precomposedStringWithCanonicalMapping.lowercased() })
+    var done = 0
+    var skipped = 0
+    var failed = 0
+    for world in worlds {
+        do {
+            guard names[world.output.path.precomposedStringWithCanonicalMapping.lowercased()]?.count == 1 else {
+                throw ConversionError("同じ保存先になるワールドがあります。")
+            }
+            if files.fileExists(atPath: world.output.path) {
+                guard isWorld(world.output, storage: "region") else {
+                    throw ConversionError("保存先に同名のファイルまたはフォルダがあります。")
+                }
+                skipped += 1
+                report("既存のためスキップ \(world.output.path)")
+                continue
+            }
+            report("変換中 \(world.input.path)")
+            try convert(world, engine: engine)
+            done += 1
+            report("完了 \(world.output.path)")
+        } catch {
+            failed += 1
+            report("失敗 \(world.input.path) — \(error.localizedDescription)")
+        }
+    }
+    report("変換 \(done) 件 / スキップ \(skipped) 件 / 失敗 \(failed) 件")
+    return failed
+}
+
+final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 485),
+                          styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+    let sourceMode = NSPopUpButton()
+    let destinationMode = NSPopUpButton()
+    let sourceBrowse = NSButton(title: "参照…", target: nil, action: nil)
+    let destinationBrowse = NSButton(title: "参照…", target: nil, action: nil)
+    let start = NSButton(title: "変換する", target: nil, action: nil)
+    let sourceLabel = NSTextField(wrappingLabelWithString: "")
+    let destinationLabel = NSTextField(wrappingLabelWithString: "")
+    let log = NSTextView()
+    var inputs = [Int: URL]()
+    var custom: URL?
+    var busy = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        window.title = "MC-Migrate | Java版 1.21.4"
+        window.delegate = self
+        sourceMode.addItems(withTitles: ["教育版のワールドを自動で探す", "教育版の保存フォルダを選ぶ", "生徒のフォルダが並ぶ場所を選ぶ"])
+        destinationMode.addItems(withTitles: ["Java版の標準フォルダに保存", "保存フォルダを選ぶ", "変換元に応じて保存"])
+        sourceMode.target = self
+        sourceMode.action = #selector(refresh)
+        destinationMode.target = self
+        destinationMode.action = #selector(refresh)
+        sourceBrowse.target = self
+        sourceBrowse.action = #selector(pickSource)
+        destinationBrowse.target = self
+        destinationBrowse.action = #selector(pickDestination)
+        start.target = self
+        start.action = #selector(begin)
+        start.keyEquivalent = "\r"
+        log.isEditable = false
+        log.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        let scroll = NSScrollView()
+        scroll.documentView = log
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        log.isVerticallyResizable = true
+        log.autoresizingMask = [.width]
+        log.textContainer?.widthTracksTextView = true
+
+        let views: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (NSTextField(labelWithString: "変換元"), 20, 446, 90, 20),
+            (sourceMode, 20, 411, 620, 30), (sourceBrowse, 650, 411, 90, 30),
+            (sourceLabel, 24, 367, 712, 40),
+            (NSTextField(labelWithString: "保存先"), 20, 341, 90, 20),
+            (destinationMode, 20, 306, 620, 30), (destinationBrowse, 650, 306, 90, 30),
+            (destinationLabel, 24, 259, 712, 42),
+            (start, 20, 220, 140, 32), (scroll, 20, 20, 720, 190)
+        ]
+        for (view, x, y, width, height) in views {
+            view.frame = NSRect(x: x, y: y, width: width, height: height)
+            window.contentView?.addSubview(view)
+        }
+        refresh()
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { !busy }
+
+    var sources: [URL] {
+        let index = sourceMode.indexOfSelectedItem
+        if index == 0 { return educationPaths.filter(isDirectory) }
+        return inputs[index].map { [$0] } ?? []
+    }
+
+    @objc func refresh() {
+        let paths = sources.map(\.path)
+        sourceLabel.stringValue = paths.isEmpty ? "フォルダを選んでください。教育版は閉じてから変換してください。" : paths.joined(separator: "\n")
+        sourceBrowse.isEnabled = !busy && sourceMode.indexOfSelectedItem != 0
+        destinationBrowse.isEnabled = !busy && destinationMode.indexOfSelectedItem == 1
+        switch destinationMode.indexOfSelectedItem {
+        case 0: destinationLabel.stringValue = saves.path
+        case 1: destinationLabel.stringValue = custom?.path ?? "保存フォルダを選んでください。"
+        default: destinationLabel.stringValue = sourceMode.indexOfSelectedItem == 2
+                ? "各生徒フォルダ内の \(edition)" : documents.appendingPathComponent(edition).path
+        }
+        start.isEnabled = !busy && !paths.isEmpty && (destinationMode.indexOfSelectedItem != 1 || custom != nil)
+    }
+
+    func choose() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    @objc func pickSource() {
+        if let chosen = choose() { inputs[sourceMode.indexOfSelectedItem] = chosen }
+        refresh()
+    }
+
+    @objc func pickDestination() {
+        if let chosen = choose() { custom = chosen }
+        refresh()
+    }
+
+    @objc func begin() {
+        let sourceFolders = sources
+        let classroom = sourceMode.indexOfSelectedItem == 2
+        let destination: URL? = destinationMode.indexOfSelectedItem == 0 ? saves
+            : destinationMode.indexOfSelectedItem == 1 ? custom : nil
+        let engine = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/chunker-cli.app/Contents/MacOS/chunker-cli")
+        guard files.isExecutableFile(atPath: engine.path) else {
+            log.string = "同梱のChunkerを起動できません。"
+            return
+        }
+        busy = true
+        sourceMode.isEnabled = false
+        destinationMode.isEnabled = false
+        log.string = ""
+        refresh()
+        DispatchQueue.global(qos: .userInitiated).async {
+            for source in sourceFolders {
+                do {
+                    try batch(source, classroom: classroom, destination: destination, engine: engine) {
+                        self.append($0)
+                    }
+                } catch { self.append("失敗 \(source.path) — \(error.localizedDescription)") }
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                self.sourceMode.isEnabled = true
+                self.destinationMode.isEnabled = true
+                self.refresh()
+            }
+        }
+    }
+
+    func append(_ line: String) {
+        DispatchQueue.main.async {
+            self.log.textStorage?.append(NSAttributedString(string: line + "\n"))
+            self.log.scrollToEndOfDocument(nil)
+        }
+    }
+}
+
+let arguments = CommandLine.arguments
+if arguments.count == 6 && arguments[1] == "--convert" {
+    do {
+        let failures = try batch(URL(fileURLWithPath: arguments[2]), classroom: arguments[3] == "classroom",
+                                 destination: arguments[4].isEmpty ? nil : URL(fileURLWithPath: arguments[4]),
+                                 engine: URL(fileURLWithPath: arguments[5]), report: { print($0) })
+        exit(failures == 0 ? 0 : 1)
+    } catch {
+        fputs(error.localizedDescription + "\n", stderr)
+        exit(1)
+    }
+}
+
+let app = NSApplication.shared
+let launcher = Launcher()
+app.setActivationPolicy(.regular)
+app.delegate = launcher
+app.run()
