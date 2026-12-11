@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 CHUNKER = "1.21.0"
 ASSETS = (
     ("arm64", "arm64", "f7e7197fac9668634383f45cb40f494e1719a8b5cb38f862b785bc53fe930761"),

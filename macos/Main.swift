@@ -190,6 +190,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         start.keyEquivalent = "\r"
         log.isEditable = false
         log.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        log.textColor = .textColor
+        log.backgroundColor = .textBackgroundColor
         let scroll = NSScrollView()
         scroll.documentView = log
         scroll.hasVerticalScroller = true
@@ -292,7 +294,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func append(_ line: String) {
         DispatchQueue.main.async {
-            self.log.textStorage?.append(NSAttributedString(string: line + "\n"))
+            let paragraph = NSAttributedString(string: line + "\n", attributes: [
+                .foregroundColor: NSColor.textColor,
+                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+            ])
+            self.log.textStorage?.append(paragraph)
             self.log.scrollToEndOfDocument(nil)
         }
     }
