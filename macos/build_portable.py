@@ -70,6 +70,7 @@ def build(out, label, asset_arch, sha256):
             }, plist)
         resources = contents / "Resources"
         resources.mkdir()
+        shutil.copyfile(HERE.parent / "LICENSE", resources / "LICENSE.txt")
         (resources / "Chunker-LICENSE.txt").write_bytes(
             (HERE.parent / "windows" / "Chunker-LICENSE.txt").read_bytes()
         )

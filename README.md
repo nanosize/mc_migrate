@@ -1,65 +1,89 @@
 # MC-Migrate
 
-Minecraft 教育版のワールドを、Java版 1.21.4 で開けるように一括変換する Windows・macOS 向けアプリです。
+Minecraft Education のワールドを **Minecraft Java版 1.21.4** 向けに一括変換する、Windows・macOS 用のポータブルアプリです。
 
-## Windowsでの使い方
+教育版の保存フォルダから直接変換できるほか、生徒ごとに集めた `.mcworld` / `.mkworld` ファイルもまとめて処理できます。変換に必要な Java と Chunker を同梱しているので、ZIP を展開すればオフラインで使えます。
 
-教育版が開いていたら終了します。Windows ポータブル版の ZIP をすべて展開し、**`MC-Migrate.exe`** を開きます。
+## ダウンロード
 
-![MC-Migrate の画面例。赤枠の 1 は変換元、2 は保存方法、3 は変換するボタン。](windows/README-annotated.png)
+[最新リリース](https://github.com/nanosize/mc_migrate/releases/latest) の **Assets** から、使う端末に合う ZIP を選んでください。
 
-1. **変換元を選ぶ**
+| 端末 | ダウンロードするファイル |
+| --- | --- |
+| Windows 10 / 11（Intel・AMD） | `MC-Migrate-Windows-x64.zip` |
+| Windows 10 / 11（Arm） | `MC-Migrate-Windows-arm64.zip` |
+| Mac（Apple Silicon） | `MC-Migrate-macOS-arm64.zip` |
+| Mac（Intel） | `MC-Migrate-macOS-x64.zip` |
 
-   この PC の教育版にあるワールドは「教育版のワールドを自動で探す」を選びます。別の場所にある教育版のワールドは「教育版の保存フォルダを選ぶ」で `minecraftWorlds` を指定します。
+**Windows** — ZIP をすべて展開し、`MC-Migrate.exe` を開きます。.NET Framework 4.8 が必要です。展開したフォルダの `README.html` には、オフラインで読める図解があります。
 
-   生徒の提出ファイルをまとめて変換する場合は「生徒のフォルダが並ぶ場所を選ぶ」を使います。たとえば `教室\生徒A\1.mcworld` がある場合は、**「教室」フォルダ**を選びます。`.mcworld` と `.mkworld` に対応しています。
-2. **保存先を決める**
+**Mac** — macOS 13 以降で ZIP を展開し、`MC-Migrate.app` を開きます。配布版は Apple の公証を受けていません。初回起動がブロックされた場合は、配布元を確認し、「システム設定」→「プライバシーとセキュリティ」で起動を許可できるか確認してください。
 
-   この PC の Java版を標準設定で使っている場合は、初期設定の「Java版の標準フォルダに保存」のまま進みます。USB などに保存する場合は「保存フォルダを選ぶ」を選びます。「変換元に応じて保存」では、ドキュメントまたは各生徒のフォルダに `java-1.21.4` を作ります。
-3. **変換して Java版で開く**
+## 使い方
 
-   「変換する」を押すと、画面下に保存先と結果が表示されます。標準フォルダに保存した場合は、**Java版 1.21.4 → シングルプレイ**からワールドを開けます。
+教育版でワールドを保存し、教育版を終了してから操作します。
 
-ZIP に入っている `README.html` は、展開後にオフラインで開けます。
+![Windows版の画面。1が変換元、2が保存方法、3が変換ボタン](windows/README-annotated.png)
 
-## macOSでの使い方
+### 1. 変換元を選ぶ
 
-リリースから Apple Silicon 用の `MC-Migrate-macOS-arm64.zip` または Intel 用の
-`MC-Migrate-macOS-x64.zip` を選びます。ZIP を展開し、`MC-Migrate.app` を開きます。
-macOS 13 以降が必要です。Chunker と変換用の Java を同梱し、オフラインで動きます。
+| ワールドの場所 | 画面で選ぶ項目 |
+| --- | --- |
+| この端末の教育版に保存してある | **教育版のワールドを自動で探す** |
+| バックアップ先にある、または自動で見つからない | **教育版の保存フォルダを選ぶ** → `minecraftWorlds` を指定 |
+| 生徒別のフォルダに提出ファイルを集めてある | **生徒のフォルダが並ぶ場所を選ぶ** → 親フォルダを指定 |
 
-教育版を終了してから、変換元と保存先を選びます。Windows版と同じく、教育版のワールド
-フォルダの直接変換と、提出された `.mcworld` / `.mkworld` の一括変換に対応します。
-Java版の標準保存先は `~/Library/Application Support/minecraft/saves` です。
+### 2. 保存先を選ぶ
 
-配布版は Apple の公証を受けていません。初回起動がブロックされた場合は、
-ダウンロード元を確認のうえ、macOS が許可する環境で「システム設定」の
-「プライバシーとセキュリティ」から開きます。
+| 保存方法 | 変換後のワールドが入る場所 |
+| --- | --- |
+| **Java版の標準フォルダに保存**（初期設定） | この端末の Java版の `saves` |
+| **保存フォルダを選ぶ** | USB メモリや、起動構成ごとに設定した `saves` など、指定したフォルダ |
+| **変換元に応じて保存** | 教育版から直接変換する場合は「ドキュメント」内、提出ファイルの場合は各生徒のフォルダ内に作る `java-1.21.4` |
 
-### macOS ポータブル版を作る
+Java版の標準保存先は Windows では `%APPDATA%\.minecraft\saves`、Mac では `~/Library/Application Support/minecraft/saves` です。複数のバージョンで同じゲームディレクトリを使うと、ワールド一覧も共通になります。
 
-Mac のコマンドライン開発ツールと Python 3 を使います。
+### 3. 変換して開く
 
-```sh
-python3 macos/build_portable.py
+**「変換する」** を押すと、画面下にワールドごとの保存先と処理結果が表示されます。元のワールドは保持され、保存先に同名の変換済みワールドがある場合はスキップされます。
+
+`saves` 以外に保存した場合は、変換後の `level.dat` が入ったフォルダをワールドごとに `saves` へコピーします。ランチャーで **Java版 1.21.4** を起動し、「シングルプレイ」から開いてください。
+
+> 教育版固有のブロックやアイテム、モブなどは引き継がれない場合があります。授業で使う前に、代表的なワールドで建築やチェストの中身を確認してください。
+
+## 教室での一括変換例
+
+下の構成なら、変換元に **`教室` フォルダ** を指定します。各生徒のフォルダ直下に提出ファイルを置いてください。
+
+```text
+教室/
+├── 生徒A/
+│   ├── 1.mcworld
+│   └── 2.mcworld
+└── 生徒B/
+    └── 1.mcworld
 ```
 
-`dist` に Apple Silicon 版と Intel 版の ZIP が作られます。
+「変換元に応じて保存」を選ぶと、`生徒A/java-1.21.4/1/` と `生徒B/java-1.21.4/1/` のように分けて保存できます。共通の保存先を選ぶと、フォルダ名は `生徒A - 1`、`生徒B - 1` となり、同じファイル名でも区別できます。
 
-## Windows ポータブル版を作る
+## 開発者向け
 
-Windows でリポジトリを取得し、Python 3 と .NET Framework の C# コンパイラが使える環境で実行します。
+<details>
+<summary>配布用 ZIP のビルドとコマンドラインでの変換</summary>
 
-```powershell
-python windows/build_portable.py
-```
+リポジトリのルートで、対象 OS に対応するコマンドを実行します。初回は Chunker 1.21.0 を取得し、各 OS 用の ZIP を 2 種類ずつ `dist/` に作成します。
 
-`dist` に x64 版と ARM64 版の ZIP が作られます。Intel・AMD の PC は x64 版、Windows on Arm の PC は ARM64 版を使ってください。初回ビルドでは Chunker 1.21.0 を取得します。
+| ビルド環境 | コマンド |
+| --- | --- |
+| Windows、Python 3、.NET Framework 用 C# コンパイラ | `python windows/build_portable.py` |
+| macOS、Python 3、Xcode Command Line Tools | `python3 macos/build_portable.py` |
 
-実行環境は Windows 10 / 11 と .NET Framework 4.8 です。ZIP に変換用の Chunker と Java ランタイムが入っているため、使う PC に Java や Python を別途入れる必要はありません。変換はオフラインで行えます。
+提出ファイルを Python から一括変換する場合は、Java と Chunker CLI の JAR を用意します。引数は `python3 convert_worlds.py --help` で確認できます。
 
-## 変換前に確認すること
+</details>
 
-元のワールドはそのまま残り、保存先にあるワールドも上書きしません。教育版固有のブロックやアイテムなどが引き継がれないことがあるため、授業で使う前に変換したワールドを Java版で開いて確認してください。
+## ライセンス
 
-Windows の画面を使わず、提出ファイルをコマンドラインで一括変換する場合は、`python convert_worlds.py --help` で引数を確認できます。この方法では Chunker CLI の JAR と Java が必要です。
+MC-Migrate の自作コードとドキュメントには [MIT ライセンス](LICENSE) を適用しています。
+
+変換エンジンの [Chunker](https://github.com/HiveGamesOSS/Chunker) は Hive Games が [MIT ライセンス](windows/Chunker-LICENSE.txt) で配布しています。同梱の Java ランタイムとその他の依存ライブラリには、それぞれのライセンスが適用されます。

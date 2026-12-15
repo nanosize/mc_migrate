@@ -63,6 +63,7 @@ def build(output, executable, label, architecture, sha256):
             package, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
         ) as release:
             release.write(executable, APP)
+            release.write(HERE.parent / "LICENSE", "LICENSE.txt")
             for name in ("README.html", "README-screen.png", "Chunker-LICENSE.txt"):
                 release.write(HERE / name, name)
             for member in engine.infolist():
