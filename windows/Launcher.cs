@@ -115,7 +115,7 @@ internal sealed class Launcher : Form
         }
         using (var dialog = new FolderBrowserDialog {
             ShowNewFolderButton = false,
-            Description = "minecraftWorlds または教育版のデータフォルダを選んでください。"
+            Description = "教育版のデータフォルダ、個別のワールド、または .mcworld が入ったフォルダを選んでください。"
         })
         {
             if (Directory.Exists(source.Text)) dialog.SelectedPath = source.Text;
@@ -141,9 +141,17 @@ internal sealed class Launcher : Form
         {
             source.DropDownStyle = ComboBoxStyle.DropDownList;
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            source.Items.AddRange(WorldConverter.EducationFolders(appData, local));
-            if (source.Items.Count > 0) source.SelectedIndex = 0;
-            else WriteLog("このユーザーの教育版の保存先にワールドが見つかりません。「フォルダを選ぶ…」で教育版のデータフォルダを指定してください。");
+            source.Items.AddRange(WorldConverter.EducationFolders(appData, local,
+                Environment.GetEnvironmentVariable("OneDrive"),
+                Environment.GetEnvironmentVariable("OneDriveCommercial"),
+                Environment.GetEnvironmentVariable("OneDriveConsumer")));
+            if (source.Items.Count > 0)
+            {
+                source.SelectedIndex = 0;
+                if (source.Items.Count > 1)
+                    WriteLog("変換元が複数あります。一覧から使用するフォルダを選んでください。");
+            }
+            else WriteLog("このユーザーの教育版の保存先にワールドが見つかりません。「フォルダを選ぶ…」でワールドや .mcworld が入ったフォルダを指定してください。クラウドのみの場合は教育版で一度開いて保存してください。");
         }
         source.TextChanged += SaveManualSource;
     }

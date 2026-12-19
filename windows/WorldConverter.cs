@@ -19,7 +19,20 @@ internal static class WorldConverter
         catch (IOException) { return new string[0]; }
     }
 
-    public static string[] EducationFolders(string roaming, string local)
+    private static bool IsArchive(string path)
+    {
+        string extension = Path.GetExtension(path);
+        return PathComparer.Equals(extension, ".mcworld") || PathComparer.Equals(extension, ".mkworld");
+    }
+
+    private static bool HasArchives(string root)
+    {
+        try { return Directory.EnumerateFiles(root).Any(IsArchive); }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (IOException) { return false; }
+    }
+
+    public static string[] EducationFolders(string roaming, string local, params string[] oneDriveRoots)
     {
         var roots = new List<string>();
         foreach (string parent in new[] { roaming, local })
@@ -28,21 +41,31 @@ internal static class WorldConverter
             roots.AddRange(Subfolders(parent, "MinecraftEducation*"));
         }
         roots.AddRange(Subfolders(Path.Combine(local, "Packages"), "Microsoft.MinecraftEducation*"));
-        return roots.SelectMany(root => LocateWorlds(root, 8, false)).Distinct(PathComparer).ToArray();
+        var localFolders = roots.SelectMany(root => LocateWorlds(root, 8, false));
+        var backups = oneDriveRoots.Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Path.Combine(path, "Minecraft Education"))
+            .Distinct(PathComparer).Where(Directory.Exists)
+            .SelectMany(path => LocateWorlds(path, 3, true, true));
+        return localFolders.Concat(backups).Distinct(PathComparer).ToArray();
     }
 
     // Search only education app data, or the folder explicitly selected by the user.
-    public static IEnumerable<string> LocateWorlds(string root, int depth, bool manualRoot = true)
+    public static IEnumerable<string> LocateWorlds(string root, int depth, bool manualRoot = true, bool backup = false)
     {
         if (!Directory.Exists(root)) yield break;
-        string[] children = Subfolders(root);
-        bool namedWorlds = PathComparer.Equals(new DirectoryInfo(root).Name, "minecraftWorlds");
-        if ((manualRoot || namedWorlds) && children.Any(child => IsWorld(child, "db")))
+        if (manualRoot && IsWorld(root, "db"))
         {
             yield return root;
             yield break;
         }
-        if (depth == 0 || namedWorlds) yield break;
+        string[] children = Subfolders(root);
+        bool namedWorlds = PathComparer.Equals(new DirectoryInfo(root).Name, "minecraftWorlds");
+        if ((manualRoot || namedWorlds || backup) && (children.Any(child => IsWorld(child, "db")) || HasArchives(root)))
+        {
+            yield return root;
+            yield break;
+        }
+        if (depth == 0) yield break;
 
         foreach (string child in children)
         {
@@ -52,7 +75,7 @@ internal static class WorldConverter
             }
             catch (IOException) { continue; }
             catch (UnauthorizedAccessException) { continue; }
-            foreach (string folder in LocateWorlds(child, depth - 1, false))
+            foreach (string folder in LocateWorlds(child, depth - 1, false, backup || namedWorlds))
                 yield return folder;
         }
     }
@@ -123,24 +146,29 @@ internal static class WorldConverter
     private static IEnumerable<World> FindWorlds(string source, string selectedOutput, string version,
         string documents, bool education)
     {
+        if (education)
+        {
+            string parent = selectedOutput ?? Path.Combine(documents, version);
+            if (IsWorld(source, "db"))
+            {
+                yield return new World { Input = source, Output = Path.Combine(parent, WorldName(source)) };
+                yield break;
+            }
+            foreach (string folder in Directory.EnumerateDirectories(source))
+            {
+                if (!IsLink(folder) && IsWorld(folder, "db"))
+                    yield return new World { Input = folder, Output = Path.Combine(parent, WorldName(folder)) };
+            }
+            foreach (string file in Directory.EnumerateFiles(source).Where(IsArchive))
+                yield return new World { Input = file, Output = Path.Combine(parent, Path.GetFileNameWithoutExtension(file)), Archive = true };
+            yield break;
+        }
+
         foreach (string folder in Directory.EnumerateDirectories(source).Where(path => !IsLink(path)))
         {
-            if (education)
-            {
-                if (IsWorld(folder, "db"))
-                {
-                    string parent = selectedOutput ?? Path.Combine(documents, version);
-                    yield return new World { Input = folder, Output = Path.Combine(parent, WorldName(folder)) };
-                }
-                continue;
-            }
-
             string output = selectedOutput ?? Path.Combine(folder, version);
-            foreach (string file in Directory.EnumerateFiles(folder))
+            foreach (string file in Directory.EnumerateFiles(folder).Where(IsArchive))
             {
-                string extension = Path.GetExtension(file);
-                if (!PathComparer.Equals(extension, ".mcworld") && !PathComparer.Equals(extension, ".mkworld"))
-                    continue;
                 string name = Path.GetFileNameWithoutExtension(file);
                 if (selectedOutput != null) name = Path.GetFileName(folder) + " - " + name;
                 yield return new World { Input = file, Output = Path.Combine(output, name), Archive = true };
