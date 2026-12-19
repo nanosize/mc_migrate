@@ -5,6 +5,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion("0.3.3.0")]
+
 internal sealed class Launcher : Form
 {
     private const string Version = "java-1.21.4";
@@ -37,7 +39,8 @@ internal sealed class Launcher : Form
 
     private Launcher()
     {
-        Text = "Minecraft ワールド変換（Java版 1.21.4 向け）";
+        string appVersion = typeof(Launcher).Assembly.GetName().Version.ToString(3);
+        Text = "MC-Migrate v" + appVersion + "（Java版 1.21.4 向け）";
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(760, 510);
