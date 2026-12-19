@@ -9,6 +9,54 @@ internal static class WorldConverter
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 
+    private static string[] Subfolders(string root, string pattern = "*")
+    {
+        try
+        {
+            return Directory.GetDirectories(root, pattern);
+        }
+        catch (UnauthorizedAccessException) { return new string[0]; }
+        catch (IOException) { return new string[0]; }
+    }
+
+    public static string[] EducationFolders(string roaming, string local)
+    {
+        var roots = new List<string>();
+        foreach (string parent in new[] { roaming, local })
+        {
+            roots.AddRange(Subfolders(parent, "Minecraft Education*"));
+            roots.AddRange(Subfolders(parent, "MinecraftEducation*"));
+        }
+        roots.AddRange(Subfolders(Path.Combine(local, "Packages"), "Microsoft.MinecraftEducation*"));
+        return roots.SelectMany(root => LocateWorlds(root, 8, false)).Distinct(PathComparer).ToArray();
+    }
+
+    // Search only education app data, or the folder explicitly selected by the user.
+    public static IEnumerable<string> LocateWorlds(string root, int depth, bool manualRoot = true)
+    {
+        if (!Directory.Exists(root)) yield break;
+        string[] children = Subfolders(root);
+        bool namedWorlds = PathComparer.Equals(new DirectoryInfo(root).Name, "minecraftWorlds");
+        if ((manualRoot || namedWorlds) && children.Any(child => IsWorld(child, "db")))
+        {
+            yield return root;
+            yield break;
+        }
+        if (depth == 0 || namedWorlds) yield break;
+
+        foreach (string child in children)
+        {
+            try
+            {
+                if (IsLink(child)) continue;
+            }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+            foreach (string folder in LocateWorlds(child, depth - 1, false))
+                yield return folder;
+        }
+    }
+
     private sealed class World
     {
         public string Input;

@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -76,12 +77,11 @@ internal sealed class Launcher : Form
         {
             if (!destination.ReadOnly) destinationText = destination.Text;
         };
-        sourceBrowse.Click += (sender, args) => Browse(source, false);
+        sourceBrowse.Click += (sender, args) => BrowseSource();
         destinationBrowse.Click += (sender, args) => Browse(destination, true);
         run.Click += Convert;
         FormClosing += (sender, args) => { args.Cancel = converting; };
-        var initialSource = EducationFolders().Length > 0 ? automaticSource : classroomSource;
-        initialSource.Checked = true;
+        automaticSource.Checked = true;
         javaDestination.Checked = true;
     }
 
@@ -106,14 +106,24 @@ internal sealed class Launcher : Form
         else layout.SetColumnSpan(field, 2);
     }
 
-    private string[] EducationFolders()
+    private void BrowseSource()
     {
-        return Array.FindAll(new[]
+        if (classroomSource.Checked)
         {
-            Path.Combine(appData, @"Minecraft Education Edition\games\com.mojang\minecraftWorlds"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                @"Packages\Microsoft.MinecraftEducationEdition_8wekyb3d8bbwe\LocalState\games\com.mojang\minecraftWorlds")
-        }, Directory.Exists);
+            Browse(source, false);
+            return;
+        }
+        using (var dialog = new FolderBrowserDialog {
+            ShowNewFolderButton = false,
+            Description = "minecraftWorlds または教育版のデータフォルダを選んでください。"
+        })
+        {
+            if (Directory.Exists(source.Text)) dialog.SelectedPath = source.Text;
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            educationSource.Checked = true;
+            source.Items.Clear();
+            source.Text = dialog.SelectedPath;
+        }
     }
 
     private void ChangeSource()
@@ -121,7 +131,7 @@ internal sealed class Launcher : Form
         source.TextChanged -= SaveManualSource;
         source.Items.Clear();
         log.Clear();
-        sourceBrowse.Enabled = !automaticSource.Checked;
+        sourceBrowse.Enabled = true;
         if (!automaticSource.Checked)
         {
             source.DropDownStyle = ComboBoxStyle.DropDown;
@@ -130,9 +140,10 @@ internal sealed class Launcher : Form
         else
         {
             source.DropDownStyle = ComboBoxStyle.DropDownList;
-            source.Items.AddRange(EducationFolders());
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            source.Items.AddRange(WorldConverter.EducationFolders(appData, local));
             if (source.Items.Count > 0) source.SelectedIndex = 0;
-            else WriteLog("教育版の保存フォルダが見つかりません。「" + educationSource.Text + "」に切り替えて、minecraftWorlds を選んでください。");
+            else WriteLog("このユーザーの教育版の保存先にワールドが見つかりません。「フォルダを選ぶ…」で教育版のデータフォルダを指定してください。");
         }
         source.TextChanged += SaveManualSource;
     }
@@ -174,6 +185,8 @@ internal sealed class Launcher : Form
         string outputPath = automaticDestination.Checked ? null : destination.Text;
         string packagePath = AppDomain.CurrentDomain.BaseDirectory;
         string chunker = Path.Combine(packagePath, "engine", "chunker-cli.exe");
+        if (educationSource.Checked)
+            inputPath = Environment.ExpandEnvironmentVariables(inputPath.Trim().Trim('"'));
         if (!Directory.Exists(inputPath))
         {
             WriteLog(automaticSource.Checked
@@ -199,6 +212,26 @@ internal sealed class Launcher : Form
         log.Clear();
         try
         {
+            if (educationSource.Checked)
+            {
+                string[] folders = await Task.Run(() => WorldConverter.LocateWorlds(inputPath, 8).ToArray());
+                if (folders.Length == 0)
+                {
+                    WriteLog("選択した場所にワールドがありません。教育版で保存したユーザーと保存場所を確認してください。");
+                    return;
+                }
+                if (folders.Length > 1)
+                {
+                    source.Items.Clear();
+                    source.Items.AddRange(folders);
+                    WriteLog("保存先が複数あります。変換元フォルダの一覧から選んでください。");
+                    source.Enabled = true;
+                    source.DroppedDown = true;
+                    return;
+                }
+                inputPath = folders[0];
+                source.Text = inputPath;
+            }
             var progress = new Progress<string>(WriteLog);
             await Task.Run(() => WorldConverter.Run(inputPath, outputPath, Version, documents, chunker, isEducation, progress));
         }
@@ -210,7 +243,6 @@ internal sealed class Launcher : Form
         {
             converting = false;
             foreach (var control in controls) control.Enabled = true;
-            sourceBrowse.Enabled = !automaticSource.Checked;
             ChangeDestination();
         }
     }
