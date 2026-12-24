@@ -27,61 +27,164 @@ struct World {
     let archive: Bool
 }
 
-func children(_ url: URL) throws -> [URL] {
-    try files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isSymbolicLinkKey],
-                                 options: .skipsHiddenFiles)
-        .filter { try $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true }
-        .sorted { $0.path < $1.path }
-}
-
 func isWorld(_ url: URL, storage: String) -> Bool {
     files.fileExists(atPath: url.appendingPathComponent("level.dat").path)
         && isDirectory(url.appendingPathComponent(storage))
 }
 
-func discover(_ source: URL, classroom: Bool, destination: URL?) throws -> [World] {
-    if classroom {
-        return try children(source).filter(isDirectory).flatMap { student in
-            try children(student).filter {
-                !isDirectory($0) && ["mcworld", "mkworld"].contains($0.pathExtension.lowercased())
-            }.map { input in
-                let base = input.deletingPathExtension().lastPathComponent
-                let name = destination == nil ? base : "\(student.lastPathComponent) - \(base)"
-                let parent = destination ?? student.appendingPathComponent(edition)
-                return World(input: input, output: parent.appendingPathComponent(name), archive: true)
-            }
+struct Stopped: Error {}
+
+func checkJob(_ job: Progress, at folder: URL? = nil) throws {
+    if job.isCancelled { throw Stopped() }
+    if let location = folder {
+        let values = try URL(fileURLWithPath: location.path).resourceValues(forKeys: [.volumeAvailableCapacityKey])
+        guard let space = values.volumeAvailableCapacity, space >= 256 * 1024 * 1024 else {
+            throw ConversionError("空き容量を確認してください（256 MiB以上必要）。 " + location.path)
         }
-    }
-    let parent = destination ?? documents.appendingPathComponent(edition)
-    let prefix = source.resolvingSymlinksInPath().standardizedFileURL.path
-    let target = parent.resolvingSymlinksInPath().standardizedFileURL.path
-    guard target != prefix && !target.hasPrefix(prefix + "/") else {
-        throw ConversionError("教育版の保存フォルダの外に保存先を指定してください。")
-    }
-    return try children(source).filter { isWorld($0, storage: "db") }.map { input in
-        let titleFile = input.appendingPathComponent("levelname.txt")
-        let title = (try? String(contentsOf: titleFile, encoding: .utf8))?
-            .components(separatedBy: .newlines).first ?? ""
-        let clean = title.replacingOccurrences(of: "[/:\\\\\\p{Cc}]", with: "_",
-                                               options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        let name = clean.isEmpty ? input.lastPathComponent : "\(clean.prefix(40)) [\(input.lastPathComponent)]"
-        return World(input: input, output: parent.appendingPathComponent(name), archive: false)
     }
 }
 
-func run(_ program: URL, _ arguments: [String], log: URL) throws {
+func discover(_ source: URL, classroom: Bool, destination: URL?, job: Progress,
+              failures: inout Int, report: (String) -> Void) throws -> [World] {
+    var results = [World]()
+    func entries(_ folder: URL) throws -> [URL] {
+        try checkJob(job)
+        do {
+            return try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey],
+                                                 options: .skipsHiddenFiles).sorted { $0.path < $1.path }
+        } catch {
+            failures += 1
+            report("読み取り失敗 \(folder.path) — \(error.localizedDescription)")
+            return []
+        }
+    }
+    func visit(_ input: URL, student: URL?, depth: Int) throws {
+        try checkJob(job)
+        let properties = try input.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey])
+        guard properties.isSymbolicLink != true else { return }
+        let parent = destination ?? (student ?? documents).appendingPathComponent(edition)
+        if properties.isRegularFile == true && ["mcworld", "mkworld"].contains(input.pathExtension.lowercased()) {
+            var name = input.deletingPathExtension().lastPathComponent
+            if let student = student, destination != nil { name = student.lastPathComponent + " - " + name }
+            results.append(World(input: input, output: parent.appendingPathComponent(name), archive: true))
+            return
+        }
+        guard properties.isDirectory == true, input.lastPathComponent != "MC-Migrate-Backups",
+              input.standardizedFileURL.path != parent.standardizedFileURL.path,
+              !isWorld(input, storage: "region") else { return }
+        if !isWorld(input, storage: "db") {
+            guard depth > 0 else { return }
+            for item in try entries(input) {
+                do { try visit(item, student: student, depth: depth - 1) }
+                catch is Stopped { throw Stopped() }
+                catch {
+                    failures += 1
+                    report("読み取り失敗 \(item.path) — \(error.localizedDescription)")
+                }
+            }
+            return
+        }
+        guard !classroom else { return }
+        let titleFile = input.appendingPathComponent("levelname.txt")
+        var title = ""
+        if files.fileExists(atPath: titleFile.path) {
+            title = try String(contentsOf: titleFile, encoding: .utf8).components(separatedBy: .newlines).first ?? ""
+        }
+        let clean = title.replacingOccurrences(of: "[/:\\\\\\p{Cc}]", with: "_",
+                                               options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        let name = clean.isEmpty ? input.lastPathComponent : "\(clean.prefix(40)) [\(input.lastPathComponent)]"
+        results.append(World(input: input, output: parent.appendingPathComponent(name), archive: false))
+    }
+    if classroom {
+        for student in try entries(source) where isDirectory(student) {
+            do { try visit(student, student: student, depth: 9) }
+            catch is Stopped { throw Stopped() }
+            catch {
+                failures += 1
+                report("読み取り失敗 \(student.path) — \(error.localizedDescription)")
+            }
+        }
+    } else {
+        let parent = destination ?? documents.appendingPathComponent(edition)
+        let prefix = source.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        let target = parent.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        guard target != prefix && !target.hasPrefix(prefix + "/") else {
+            throw ConversionError("教育版の保存フォルダの外に保存先を指定してください。")
+        }
+        try visit(source, student: nil, depth: 9)
+    }
+    return results
+}
+
+func copyWorld(_ input: URL, to output: URL, job: Progress) throws {
+    try files.createDirectory(at: output, withIntermediateDirectories: false)
+    for item in try files.contentsOfDirectory(at: input, includingPropertiesForKeys: nil) {
+        try checkJob(job, at: output)
+        let info = try item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey])
+        guard info.isSymbolicLink != true else { throw ConversionError("リンクを含むワールドです。 " + item.path) }
+        let target = output.appendingPathComponent(item.lastPathComponent)
+        if info.isDirectory == true {
+            try copyWorld(item, to: target, job: job)
+        } else {
+            guard info.isRegularFile == true else { throw ConversionError("通常ファイルではありません。 " + item.path) }
+            guard files.createFile(atPath: target.path, contents: nil) else {
+                throw ConversionError("書き込めません。 " + target.path)
+            }
+            let reader = try FileHandle(forReadingFrom: item)
+            defer { reader.closeFile() }
+            let writer = try FileHandle(forWritingTo: target)
+            defer { writer.closeFile() }
+            while let data = try reader.read(upToCount: 1024 * 1024), !data.isEmpty {
+                try checkJob(job, at: output)
+                try writer.write(contentsOf: data)
+            }
+        }
+    }
+}
+
+func run(_ program: URL, _ arguments: [String], log: URL, job: Progress) throws {
+    try checkJob(job, at: log.deletingLastPathComponent())
     _ = files.createFile(atPath: log.path, contents: nil)
     let handle = try FileHandle(forWritingTo: log)
     defer { handle.closeFile() }
     let process = Process()
     process.executableURL = program
     process.arguments = arguments
+    process.standardInput = FileHandle.nullDevice
     process.standardOutput = handle
     process.standardError = handle
     try process.run()
-    process.waitUntilExit()
+    let deadline = ProcessInfo.processInfo.systemUptime + 1800
+    do {
+        while process.isRunning {
+            try checkJob(job, at: log.deletingLastPathComponent())
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                throw ConversionError("処理時間の上限（30分）を超えました。")
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    } catch {
+        if process.isRunning { process.terminate() }
+        for _ in 0..<20 {
+            if !process.isRunning { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if process.isRunning {
+            Darwin.kill(process.processIdentifier, SIGKILL)
+            for _ in 0..<20 {
+                if !process.isRunning { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        throw error
+    }
+    try checkJob(job)
     guard process.terminationStatus == 0 else {
-        let data = (try? Data(contentsOf: log)) ?? Data()
+        let reader = try FileHandle(forReadingFrom: log)
+        defer { reader.closeFile() }
+        let size = try reader.seekToEnd()
+        try reader.seek(toOffset: size > 2500 ? size - 2500 : 0)
+        let data = try reader.read(upToCount: 2500) ?? Data()
         let details = String(decoding: data.suffix(2500), as: UTF8.self)
         throw ConversionError("終了コード \(process.terminationStatus)\n\(details)")
     }
@@ -167,23 +270,29 @@ func replaceWorld(_ output: URL, target: URL) throws -> URL {
     return backup
 }
 
-func convert(_ world: World, engine: URL, replace: Bool, report: (String) -> Void) throws {
+func convert(_ world: World, engine: URL, replace: Bool, job: Progress, report: (String) -> Void) throws {
     let parent = world.output.deletingLastPathComponent()
     try files.createDirectory(at: parent, withIntermediateDirectories: true)
+    try checkJob(job, at: parent)
     let work = parent.appendingPathComponent(".chunker-" + UUID().uuidString)
     try files.createDirectory(at: work, withIntermediateDirectories: false)
-    defer { try? files.removeItem(at: work) }
+    defer {
+        do { try files.removeItem(at: work) }
+        catch { report("一時フォルダが残っています。 " + work.path) }
+    }
 
+    try Data("ok".utf8).write(to: work.appendingPathComponent("write-test"), options: .withoutOverwriting)
     var input = work.appendingPathComponent("input")
     let output = work.appendingPathComponent("output")
     let log = work.appendingPathComponent("conversion.log")
     if world.archive {
         try files.createDirectory(at: input, withIntermediateDirectories: false)
-        try run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-q", world.input.path, "-d", input.path], log: log)
+        try run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-q", world.input.path, "-d", input.path], log: log, job: job)
         let walker = files.enumerator(at: input, includingPropertiesForKeys: [.isSymbolicLinkKey],
                                       options: .skipsHiddenFiles)
         var roots = [URL]()
         while let entry = walker?.nextObject() as? URL {
+            try checkJob(job)
             if try entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
                 throw ConversionError("アーカイブにシンボリックリンクが含まれています。")
             }
@@ -195,11 +304,13 @@ func convert(_ world: World, engine: URL, replace: Bool, report: (String) -> Voi
         guard roots.count == 1 else { throw ConversionError("ワールドが1個必要です。") }
         input = roots[0]
     } else {
-        try files.copyItem(at: world.input, to: input)
+        try copyWorld(world.input, to: input, job: job)
     }
 
-    try run(engine, ["-i", input.path, "-f", "JAVA_1_21_4", "-o", output.path], log: log)
+    report("Java版へ変換中…")
+    try run(engine, ["-i", input.path, "-f", "JAVA_1_21_4", "-o", output.path], log: log, job: job)
     guard isWorld(output, storage: "region") else { throw ConversionError("変換結果が見つかりません。") }
+    try checkJob(job)
     if replace {
         let backup = try replaceWorld(output, target: world.output)
         report("バックアップ " + backup.path)
@@ -210,14 +321,17 @@ func convert(_ world: World, engine: URL, replace: Bool, report: (String) -> Voi
 
 @discardableResult
 func batch(_ source: URL, classroom: Bool, destination: URL?, engine: URL,
-           policy: DuplicatePolicy? = nil, report: (String) -> Void) throws -> Int {
-    let worlds = try discover(source, classroom: classroom, destination: destination)
+           policy: DuplicatePolicy? = nil, job: Progress = Progress(totalUnitCount: 1), report: (String) -> Void) throws -> Int {
+    var failed = 0
+    let worlds = try discover(source, classroom: classroom, destination: destination, job: job,
+                              failures: &failed, report: report)
     guard !worlds.isEmpty else { throw ConversionError("対象のワールドがありません。") }
     let names = Dictionary(grouping: worlds, by: { $0.output.path.precomposedStringWithCanonicalMapping.lowercased() })
     var done = 0
     var skipped = 0
-    var failed = 0
-    for original in worlds {
+    for (index, original) in worlds.enumerated() {
+        try checkJob(job)
+        report("[\(index + 1)/\(worlds.count)] \(original.input.path)")
         var world = original
         do {
             guard names[world.output.path.precomposedStringWithCanonicalMapping.lowercased()]?.count == 1 else {
@@ -258,10 +372,11 @@ func batch(_ source: URL, classroom: Bool, destination: URL?, engine: URL,
                 }
             }
             report("変換中 \(world.input.path)")
-            try convert(world, engine: engine, replace: replace, report: report)
+            try convert(world, engine: engine, replace: replace, job: job, report: report)
             done += 1
             report("完了 \(world.output.path)")
-        } catch {
+        } catch is Stopped { throw Stopped() }
+        catch {
             failed += 1
             report("失敗 \(world.input.path) — \(error.localizedDescription)")
         }
@@ -284,6 +399,12 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var inputs = [Int: URL]()
     var custom: URL?
     var busy = false
+    var job = Progress(totalUnitCount: 1)
+    var closing = false
+    var timer: Timer?
+    let stopButton = NSButton(title: "中止", target: nil, action: nil)
+    let openButton = NSButton(title: "保存先を開く", target: nil, action: nil)
+    let elapsed = NSTextField(labelWithString: "")
 
     private func installMenu() {
         let bar = NSMenu()
@@ -345,6 +466,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sourceBrowse.action = #selector(pickSource)
         destinationBrowse.target = self
         destinationBrowse.action = #selector(pickDestination)
+        stopButton.target = self
+        stopButton.action = #selector(stopJob)
+        openButton.target = self
+        openButton.action = #selector(openDestination)
         start.target = self
         start.action = #selector(begin)
         start.keyEquivalent = "\r"
@@ -367,7 +492,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
             (NSTextField(labelWithString: "保存先"), 20, 341, 90, 20),
             (destinationMode, 20, 306, 620, 30), (destinationBrowse, 650, 306, 90, 30),
             (destinationLabel, 24, 259, 712, 42),
-            (start, 20, 220, 140, 32), (scroll, 20, 20, 720, 190)
+            (start, 20, 220, 130, 32), (stopButton, 155, 220, 90, 32),
+            (openButton, 250, 220, 140, 32), (elapsed, 400, 225, 300, 20),
+            (scroll, 20, 20, 720, 190)
         ]
         for (view, x, y, width, height) in views {
             view.frame = NSRect(x: x, y: y, width: width, height: height)
@@ -380,8 +507,43 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { busy ? .terminateCancel : .terminateNow }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { !busy }
+    private func allowClose() -> Bool {
+        if !busy { return true }
+        if !closing {
+            let alert = NSAlert()
+            alert.messageText = "変換を中止して終了しますか？"
+            alert.addButton(withTitle: "続ける")
+            alert.addButton(withTitle: "中止して終了")
+            if alert.runModal() == .alertSecondButtonReturn {
+                if !busy { return true }
+                closing = true
+                stopJob()
+            }
+        }
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        allowClose() ? .terminateNow : .terminateCancel
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { allowClose() }
+
+    @objc func stopJob() {
+        job.cancel()
+        stopButton.isEnabled = false
+        append("中止しています…")
+    }
+
+    @objc func openDestination() {
+        let folder: URL?
+        switch destinationMode.indexOfSelectedItem {
+        case 0: folder = saves
+        case 1: folder = custom
+        default: folder = sourceMode.indexOfSelectedItem == 2 ? sources.first : documents.appendingPathComponent(edition)
+        }
+        guard let url = folder, isDirectory(url) else { append("保存先はまだ作成されていません。"); return }
+        NSWorkspace.shared.open(url)
+    }
 
     var sources: [URL] {
         let index = sourceMode.indexOfSelectedItem
@@ -400,19 +562,21 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         default: destinationLabel.stringValue = sourceMode.indexOfSelectedItem == 2
                 ? "各生徒フォルダ内の \(edition)" : documents.appendingPathComponent(edition).path
         }
+        stopButton.isEnabled = busy && !job.isCancelled
+        openButton.isEnabled = !busy
         start.isEnabled = !busy && !paths.isEmpty && (destinationMode.indexOfSelectedItem != 1 || custom != nil)
     }
 
-    func choose() -> URL? {
+    func choose(allowFile: Bool = false) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = allowFile
         panel.canCreateDirectories = true
         return panel.runModal() == .OK ? panel.url : nil
     }
 
     @objc func pickSource() {
-        if let chosen = choose() { inputs[sourceMode.indexOfSelectedItem] = chosen }
+        if let chosen = choose(allowFile: sourceMode.indexOfSelectedItem == 1) { inputs[sourceMode.indexOfSelectedItem] = chosen }
         refresh()
     }
 
@@ -431,26 +595,39 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
             log.string = "同梱のChunkerを起動できません。"
             return
         }
+        job = Progress(totalUnitCount: 1)
+        let current = job
+        let started = ProcessInfo.processInfo.systemUptime
+        elapsed.stringValue = "00:00:00"
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            let seconds = Int(ProcessInfo.processInfo.systemUptime - started)
+            self?.elapsed.stringValue = String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        }
         busy = true
         sourceMode.isEnabled = false
         destinationMode.isEnabled = false
-        log.string = ""
+        log.string = "変換元と保存先を確認中…\n"
         refresh()
         DispatchQueue.global(qos: .userInitiated).async {
             let policy = DuplicatePolicy()
             for source in sourceFolders {
-                if policy.cancelled { break }
+                if policy.cancelled || current.isCancelled { break }
                 do {
-                    try batch(source, classroom: classroom, destination: destination, engine: engine, policy: policy) {
+                    try batch(source, classroom: classroom, destination: destination, engine: engine, policy: policy, job: current) {
                         self.append($0)
                     }
-                } catch { self.append("失敗 \(source.path) — \(error.localizedDescription)") }
+                } catch is Stopped { break }
+                catch { self.append("失敗 \(source.path) — \(error.localizedDescription)") }
             }
             DispatchQueue.main.async {
+                self.timer?.invalidate()
+                self.timer = nil
+                if current.isCancelled { self.append("変換を中止しました。保存済みの結果は残っています。") }
                 self.busy = false
                 self.sourceMode.isEnabled = true
                 self.destinationMode.isEnabled = true
                 self.refresh()
+                if self.closing { self.window.close() }
             }
         }
     }

@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyVersion("0.3.3.0")]
@@ -28,6 +29,13 @@ internal sealed class Launcher : Form
     private string classroomSourcePath = "";
     private string destinationText = "";
     private bool converting;
+    private bool closeRequested;
+    private CancellationTokenSource search;
+    private CancellationTokenSource job;
+    private readonly Button cancel = new Button { Text = "中止", Enabled = false, AutoSize = true };
+    private readonly Button openFolder = new Button { Text = "保存先を開く", AutoSize = true };
+    private readonly Button pickFile = new Button { Text = "ファイルを選ぶ…", AutoSize = true };
+    private readonly Label elapsed = new Label { AutoSize = true, Margin = new Padding(8) };
 
     [STAThread]
     private static void Main()
@@ -67,7 +75,29 @@ internal sealed class Launcher : Form
         AddField(layout, "変換元フォルダ", source, sourceBrowse, 1);
         AddField(layout, "保存方法", Options(javaDestination, manualDestination, automaticDestination), null, 2);
         AddField(layout, "保存先", destination, destinationBrowse, 3);
-        AddRow(layout, run, 4);
+        AddRow(layout, Options(run, cancel, pickFile, openFolder, elapsed), 4);
+        cancel.Click += (sender, args) => CancelJob();
+        pickFile.Click += (sender, args) => {
+            using (var picker = new OpenFileDialog { Filter = "Minecraft|*.mcworld;*.mkworld" })
+            {
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                educationSource.Checked = true;
+                source.Items.Clear();
+                source.Text = picker.FileName;
+            }
+        };
+        openFolder.Click += (sender, args) => {
+            string path = automaticDestination.Checked && classroomSource.Checked ? source.Text : destination.Text;
+            try
+            {
+                path = Normalize(path);
+                if (!Directory.Exists(path)) { WriteLog("保存先はまだ作成されていません。"); return; }
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    "\"" + Path.GetFullPath(path) + "\"") { UseShellExecute = false });
+            }
+            catch (Exception error) { WriteLog(error.Message); }
+        };
         AddRow(layout, log, 5);
 
         foreach (var option in new[] { automaticSource, educationSource, classroomSource })
@@ -90,8 +120,17 @@ internal sealed class Launcher : Form
         sourceBrowse.Click += (sender, args) => BrowseSource();
         destinationBrowse.Click += (sender, args) => Browse(destination, true);
         run.Click += Convert;
-        FormClosing += (sender, args) => { args.Cancel = converting; };
-        automaticSource.Checked = true;
+        FormClosing += (sender, args) => {
+            if (search != null) search.Cancel();
+            if (!converting) return;
+            args.Cancel = true;
+            if (closeRequested || MessageBox.Show(this, "変換を中止して終了しますか？", "MC-Migrate",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (!converting) { args.Cancel = false; return; }
+            closeRequested = true;
+            CancelJob();
+        };
+        Shown += (sender, args) => { automaticSource.Checked = true; };
         javaDestination.Checked = true;
     }
 
@@ -173,8 +212,23 @@ internal sealed class Launcher : Form
         }
     }
 
-    private void ChangeSource()
+    private static string Normalize(string path)
     {
+        return Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'));
+    }
+
+    private void CancelJob()
+    {
+        if (job == null || job.IsCancellationRequested) return;
+        cancel.Enabled = false;
+        WriteLog("中止しています。処理中のファイルを片付けています…");
+        job.Cancel();
+    }
+
+    private async void ChangeSource()
+    {
+        if (search != null) search.Cancel();
+        run.Enabled = true;
         source.TextChanged -= SaveManualSource;
         source.Items.Clear();
         log.Clear();
@@ -187,11 +241,30 @@ internal sealed class Launcher : Form
         else
         {
             source.DropDownStyle = ComboBoxStyle.DropDownList;
+            source.TextChanged += SaveManualSource;
+            run.Enabled = false;
+            WriteLog("教育版のワールドを検索中…");
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            source.Items.AddRange(WorldConverter.EducationFolders(appData, local,
-                Environment.GetEnvironmentVariable("OneDrive"),
-                Environment.GetEnvironmentVariable("OneDriveCommercial"),
-                Environment.GetEnvironmentVariable("OneDriveConsumer")));
+            using (var pending = new CancellationTokenSource())
+            {
+                search = pending;
+                var progress = new Progress<string>(line => { if (search == pending && !pending.IsCancellationRequested) WriteLog(line); });
+                try
+                {
+                    var roots = new[] { Environment.GetEnvironmentVariable("OneDrive"),
+                        Environment.GetEnvironmentVariable("OneDriveCommercial"), Environment.GetEnvironmentVariable("OneDriveConsumer") };
+                    var folders = await Task.Run(() => WorldConverter.EducationFolders(appData, local, roots, pending.Token, progress));
+                    if (pending.IsCancellationRequested || IsDisposed) return;
+                    source.Items.AddRange(folders);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception error) { if (!pending.IsCancellationRequested) WriteLog(error.Message); return; }
+                finally
+                {
+                    if (search == pending) search = null;
+                    if (!pending.IsCancellationRequested && !IsDisposed) run.Enabled = true;
+                }
+            }
             if (source.Items.Count > 0)
             {
                 source.SelectedIndex = 0;
@@ -199,6 +272,7 @@ internal sealed class Launcher : Form
                     WriteLog("変換元が複数あります。一覧から使用するフォルダを選んでください。");
             }
             else WriteLog("このユーザーの教育版の保存先にワールドが見つかりません。「フォルダを選ぶ…」でワールドや .mcworld が入ったフォルダを指定してください。クラウドのみの場合は教育版で一度開いて保存してください。");
+            return;
         }
         source.TextChanged += SaveManualSource;
     }
@@ -268,36 +342,41 @@ internal sealed class Launcher : Form
         string outputPath = automaticDestination.Checked ? null : destination.Text;
         string packagePath = AppDomain.CurrentDomain.BaseDirectory;
         string chunker = Path.Combine(packagePath, "engine", "chunker-cli.exe");
-        if (educationSource.Checked)
-            inputPath = Environment.ExpandEnvironmentVariables(inputPath.Trim().Trim('"'));
-        if (!Directory.Exists(inputPath))
-        {
-            WriteLog(automaticSource.Checked
-                ? "変換元が見つかりません。「" + educationSource.Text + "」に切り替えて、minecraftWorlds を選んでください。"
-                : "変換元フォルダが見つかりません。パスを確認するか、「フォルダを選ぶ…」から選び直してください。");
-            return;
-        }
-        if (manualDestination.Checked && !Directory.Exists(outputPath))
-        {
-            WriteLog("保存先のフォルダが見つかりません。パスを確認するか、「フォルダを選ぶ…」から選び直してください。");
-            return;
-        }
+        if (!automaticSource.Checked) inputPath = Normalize(inputPath);
+        if (outputPath != null) outputPath = Normalize(outputPath);
+        bool manual = manualDestination.Checked;
+        bool selected = source.SelectedIndex >= 0 && source.Text == (string)source.SelectedItem;
         if (!File.Exists(chunker))
         {
             WriteLog("変換に必要なファイルが見つかりません。ZIP の中身をすべて展開し、展開先の MC-Migrate.exe を開いてください。");
             return;
         }
 
-        var controls = new Control[] { run, source, sourceBrowse, automaticSource.Parent,
+        var controls = new Control[] { run, pickFile, openFolder, source, sourceBrowse, automaticSource.Parent,
             automaticDestination.Parent, destination, destinationBrowse };
+        job = new CancellationTokenSource();
+        var token = job.Token;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        timer.Tick += (s, e) => elapsed.Text = clock.Elapsed.ToString(@"hh\:mm\:ss");
+        timer.Start();
+        cancel.Enabled = true;
         converting = true;
         foreach (var control in controls) control.Enabled = false;
         log.Clear();
         try
         {
-            if (educationSource.Checked)
+            var progress = new Progress<string>(WriteLog);
+            WriteLog("変換元と保存先を確認中…");
+            await Task.Run(() => {
+                if (!(isEducation && WorldConverter.IsArchive(inputPath) && File.Exists(inputPath)))
+                    CheckFolder(inputPath, "変換元");
+                if (manual) CheckFolder(outputPath, "保存先");
+            });
+            token.ThrowIfCancellationRequested();
+            if (educationSource.Checked && !selected)
             {
-                string[] folders = await Task.Run(() => WorldConverter.LocateWorlds(inputPath, 8).ToArray());
+                string[] folders = await Task.Run(() => WorldConverter.LocateWorlds(inputPath, 8, token, progress).ToArray());
                 if (folders.Length == 0)
                 {
                     WriteLog("選択した場所にワールドがありません。教育版で保存したユーザーと保存場所を確認してください。");
@@ -307,7 +386,7 @@ internal sealed class Launcher : Form
                 {
                     source.Items.Clear();
                     source.Items.AddRange(folders);
-                    WriteLog("保存先が複数あります。変換元フォルダの一覧から選んでください。");
+                    WriteLog("変換元が複数あります。変換元フォルダの一覧から選んでください。");
                     source.Enabled = true;
                     source.DroppedDown = true;
                     return;
@@ -315,18 +394,22 @@ internal sealed class Launcher : Form
                 inputPath = folders[0];
                 source.Text = inputPath;
             }
-            var progress = new Progress<string>(WriteLog);
             WorldConverter.Duplicate? remembered = null;
             Func<string, string, WorldConverter.Duplicate> decide = (path, numbered) => {
+                token.ThrowIfCancellationRequested();
                 if (remembered.HasValue) return remembered.Value;
                 return (WorldConverter.Duplicate)Invoke(new Func<WorldConverter.Duplicate>(() => {
+                    if (token.IsCancellationRequested) return WorldConverter.Duplicate.Cancel;
                     bool apply;
                     var choice = AskDuplicate(path, numbered, out apply);
                     if (apply) remembered = choice;
                     return choice;
                 }));
             };
-            await Task.Run(() => WorldConverter.Run(inputPath, outputPath, Version, documents, chunker, isEducation, progress, decide));
+            await Task.Run(() => WorldConverter.Run(inputPath, outputPath, Version, documents, chunker, isEducation, progress, decide, token));
+        }
+        catch (OperationCanceledException) {
+            WriteLog("変換を中止しました。保存済みの結果は残っています。");
         }
         catch (Exception error)
         {
@@ -334,9 +417,28 @@ internal sealed class Launcher : Form
         }
         finally
         {
+            timer.Dispose();
+            elapsed.Text = clock.Elapsed.ToString(@"hh\:mm\:ss");
+            cancel.Enabled = false;
+            job.Dispose();
+            job = null;
             converting = false;
             foreach (var control in controls) control.Enabled = true;
             ChangeDestination();
+            if (closeRequested) Close();
         }
+    }
+
+    private static void CheckFolder(string path, string label)
+    {
+        if (string.IsNullOrWhiteSpace(path)) throw new IOException(label + "フォルダを選んでください。");
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) return;
+        }
+        catch (UnauthorizedAccessException) { throw new IOException(label + "にアクセスできません。 " + path); }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        throw new IOException(label + "フォルダが見つかりません。 " + path);
     }
 }
