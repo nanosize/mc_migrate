@@ -43,8 +43,8 @@ internal sealed class Launcher : Form
         Text = "MC-Migrate v" + appVersion + "（Java版 1.21.4 向け）";
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(760, 510);
-        MinimumSize = new Size(600, 420);
+        ClientSize = new Size(760, 538);
+        MinimumSize = new Size(600, 448);
         StartPosition = FormStartPosition.CenterScreen;
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 3, RowCount = 6 };
@@ -55,6 +55,13 @@ internal sealed class Launcher : Form
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
+
+        var menu = new MenuStrip();
+        var appMenu = new ToolStripMenuItem("MC-Migrate");
+        appMenu.DropDownItems.Add("License…", null, (sender, args) => ShowLicense());
+        menu.Items.Add(appMenu);
+        MainMenuStrip = menu;
+        Controls.Add(menu);
 
         AddField(layout, "変換元", Options(automaticSource, educationSource, classroomSource), null, 0);
         AddField(layout, "変換元フォルダ", source, sourceBrowse, 1);
@@ -86,6 +93,43 @@ internal sealed class Launcher : Form
         FormClosing += (sender, args) => { args.Cancel = converting; };
         automaticSource.Checked = true;
         javaDestination.Checked = true;
+    }
+
+    private static string LicenseText(string filename)
+    {
+        try
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, filename);
+            return File.ReadAllText(path).Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
+        }
+        catch (IOException) { return filename + " を読み込めません。ZIPをすべて展開してください。"; }
+        catch (UnauthorizedAccessException)
+        {
+            return filename + " を読み取る権限がありません。";
+        }
+    }
+
+    private void ShowLicense()
+    {
+        using (var dialog = new Form {
+            Text = "License — MC-Migrate", StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(660, 500), MinimumSize = new Size(360, 300),
+            ShowInTaskbar = false, Padding = new Padding(12), Font = Font
+        })
+        {
+            string gap = Environment.NewLine + Environment.NewLine;
+            var body = new TextBox {
+                Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
+                Text = "Chunker" + gap + LicenseText("Chunker-LICENSE.txt") + gap +
+                       "MC-Migrate" + gap + LicenseText("LICENSE.txt")
+            };
+            var close = new Button { Text = "閉じる", Dock = DockStyle.Bottom, Height = 36, DialogResult = DialogResult.Cancel };
+            dialog.Controls.Add(body);
+            dialog.Controls.Add(close);
+            dialog.CancelButton = close;
+            dialog.Shown += (sender, args) => body.Select(0, 0);
+            dialog.ShowDialog(this);
+        }
     }
 
     private static FlowLayoutPanel Options(params Control[] items)

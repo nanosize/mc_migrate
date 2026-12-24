@@ -10,6 +10,8 @@ Java・Python の追加インストールは不要で、オフラインで使え
 | Windows 10 / 11 | [Intel・AMD](https://github.com/nanosize/mc_migrate/releases/latest/download/MC-Migrate-Windows-x64.zip) · [Arm](https://github.com/nanosize/mc_migrate/releases/latest/download/MC-Migrate-Windows-arm64.zip) | `MC-Migrate.exe` |
 | macOS 13 以降 | [Apple Silicon](https://github.com/nanosize/mc_migrate/releases/latest/download/MC-Migrate-macOS-arm64.zip) · [Intel](https://github.com/nanosize/mc_migrate/releases/latest/download/MC-Migrate-macOS-x64.zip) | `MC-Migrate.app` |
 
+Windows版・macOS版ともに **MC-Migrate → License…** から、Chunkerと本体のライセンス全文をオフラインで確認できます。
+
 ## 使い方
 
 教育版でワールドを保存して終了し、MC-Migrate を開きます。

@@ -285,7 +285,54 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var custom: URL?
     var busy = false
 
+    private func installMenu() {
+        let bar = NSMenu()
+        let appItem = NSMenuItem()
+        bar.addItem(appItem)
+        let menu = NSMenu(title: "MC-Migrate")
+        appItem.submenu = menu
+        menu.addItem(withTitle: "License…", action: #selector(showLicense), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "MC-Migrate を隠す", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        menu.addItem(withTitle: "MC-Migrate を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let edit = NSMenuItem()
+        bar.addItem(edit)
+        let commands = NSMenu(title: "編集")
+        edit.submenu = commands
+        commands.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        commands.addItem(withTitle: "すべて選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        NSApp.mainMenu = bar
+    }
+
+    @objc private func showLicense() {
+        func read(_ name: String) -> String {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "txt"),
+                  let text = try? String(contentsOf: url, encoding: .utf8) else {
+                return "\(name).txt を読み込めません。"
+            }
+            return text
+        }
+        let alert = NSAlert()
+        alert.messageText = "License"
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 340))
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        text.isEditable = false
+        text.isSelectable = true
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.textContainerInset = NSSize(width: 8, height: 8)
+        text.font = .systemFont(ofSize: 13)
+        text.string = "Chunker\n\n" + read("Chunker-LICENSE") + "\n\nMC-Migrate\n\n" + read("LICENSE")
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "閉じる")
+        alert.runModal()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installMenu()
         window.title = "MC-Migrate | Java版 1.21.4"
         window.delegate = self
         sourceMode.addItems(withTitles: ["教育版のワールドを自動で探す", "教育版の保存フォルダを選ぶ", "生徒のフォルダが並ぶ場所を選ぶ"])
