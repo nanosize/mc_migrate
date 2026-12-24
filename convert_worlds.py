@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,9 @@ def convert_world(archive, destination, java, jar):
         unpacked = work / "input"
         output = work / "output"
         with zipfile.ZipFile(archive) as source:
+            remaining = shutil.disk_usage(work).free - 256 * 1024**2
+            if sum(entry.file_size for entry in source.infolist()) > remaining:
+                raise OSError("保存先の空き容量が不足しています（256 MiB以上の余裕が必要です）")
             source.extractall(unpacked)
 
         world_roots = [
@@ -36,7 +40,7 @@ def convert_world(archive, destination, java, jar):
         subprocess.run(
             [java, "-jar", str(jar), "-i", str(world_roots[0]),
              "-f", OUTPUT_FORMAT, "-o", str(output)],
-            check=True,
+            check=True, timeout=1800,
         )
         if not (output / "level.dat").is_file() or not (output / "region").is_dir():
             raise ValueError("変換結果に level.dat または region/ がありません")
@@ -60,25 +64,41 @@ def main():
     if java is None:
         parser.error("Java 17以上をインストールし、java をPATHに追加してください")
 
-    archives = sorted(
-        archive
-        for student in parent.iterdir()
-        if student.is_dir() and not student.is_symlink() and not student.name.startswith(".")
-        for archive in student.iterdir()
-        if archive.is_file() and archive.suffix.lower() in WORLD_EXTENSIONS
-    )
-    if not archives:
+    failures = []
+
+    def report_error(error):
+        failures.append((error.filename, error))
+
+    archives = []
+    is_junction = getattr(os.path, "isjunction", lambda _: False)
+    for directory, folders, names in os.walk(parent, onerror=report_error):
+        current = Path(directory)
+        depth = len(current.relative_to(parent).parts)
+        folders[:] = [
+            name for name in folders
+            if depth < 9 and not name.startswith(".")
+            and name.casefold() not in {OUTPUT_FOLDER, "mc-migrate-backups"}
+            and not is_junction(current / name)
+        ]
+        if not depth:
+            continue
+        student = parent / current.relative_to(parent).parts[0]
+        for name in names:
+            path = current / name
+            if path.suffix.lower() in WORLD_EXTENSIONS and path.is_file() and not path.is_symlink():
+                archives.append((student, path))
+    archives.sort()
+    if not archives and not failures:
         print("生徒フォルダ内に .mcworld / .mkworld が見つかりません", file=sys.stderr)
         return 1
 
-    names = Counter((archive.parent, archive.stem.casefold()) for archive in archives)
+    names = Counter((student, archive.stem.casefold()) for student, archive in archives)
     converted = skipped = 0
-    failures = []
-    for archive in archives:
+    for student, archive in archives:
         label = archive.relative_to(parent)
-        destination = archive.parent / OUTPUT_FOLDER / archive.stem
+        destination = student / OUTPUT_FOLDER / archive.stem
         try:
-            if names[archive.parent, archive.stem.casefold()] > 1:
+            if names[student, archive.stem.casefold()] > 1:
                 raise ValueError("同じ出力名になるファイルがあります")
             if destination.is_symlink():
                 raise ValueError("出力先にシンボリックリンクがあります")
@@ -86,12 +106,12 @@ def main():
                 print(f"スキップ {label}", flush=True)
                 skipped += 1
                 continue
-            if destination.exists() or destination.parent.is_symlink():
+            if destination.exists() or destination.parent.is_symlink() or is_junction(destination.parent):
                 raise ValueError("出力先が既存のファイル・フォルダと衝突しています")
             print(f"変換中 {label}", flush=True)
             convert_world(archive, destination, java, jar)
             converted += 1
-        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError,
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError,
                 zipfile.BadZipFile) as error:
             failures.append((label, error))
 
