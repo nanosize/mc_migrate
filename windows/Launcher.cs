@@ -189,6 +189,34 @@ internal sealed class Launcher : Form
         log.AppendText(line + Environment.NewLine);
     }
 
+    private WorldConverter.Duplicate AskDuplicate(string path, string numbered, out bool remember)
+    {
+        using (var dialog = new Form {
+            Text = "同じ名前のワールドがあります", StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
+            AutoScaleMode = AutoScaleMode.Font, Font = Font, ClientSize = new Size(510, 283)
+        })
+        {
+            var title = new Label { Text = Path.GetFileName(path), Left = 16, Top = 14, Width = 475, AutoEllipsis = true, UseMnemonic = false };
+            var location = new TextBox { Text = path, Left = 16, Top = 40, Width = 475, ReadOnly = true };
+            var skip = new RadioButton { Text = "スキップ（推奨）", Checked = true, Left = 16, Top = 76, Width = 475 };
+            var number = new RadioButton { Text = "連番を付けて保存　" + Path.GetFileName(numbered),
+                Left = 16, Top = 107, Width = 475, AutoEllipsis = true, UseMnemonic = false };
+            var backup = new RadioButton { Text = "既存ワールドをバックアップして再変換", Left = 16, Top = 138, Width = 475 };
+            var apply = new CheckBox { Text = "今回の変換で、以降の重複にも同じ処理を適用する", Left = 16, Top = 186, Width = 475 };
+            var cancel = new Button { Text = "変換を中止", DialogResult = DialogResult.Cancel, Left = 276, Top = 232, Size = new Size(108, 34) };
+            var ok = new Button { Text = "決定", DialogResult = DialogResult.OK, Left = 394, Top = 232, Size = new Size(98, 34) };
+            dialog.Controls.AddRange(new Control[] { title, location, skip, number, backup, apply, cancel, ok });
+            dialog.AcceptButton = ok;
+            dialog.CancelButton = cancel;
+            remember = false;
+            if (dialog.ShowDialog(this) != DialogResult.OK) return WorldConverter.Duplicate.Cancel;
+            remember = apply.Checked;
+            return backup.Checked ? WorldConverter.Duplicate.Backup :
+                number.Checked ? WorldConverter.Duplicate.Number : WorldConverter.Duplicate.Skip;
+        }
+    }
+
     private async void Convert(object sender, EventArgs args)
     {
         bool isEducation = !classroomSource.Checked;
@@ -244,7 +272,17 @@ internal sealed class Launcher : Form
                 source.Text = inputPath;
             }
             var progress = new Progress<string>(WriteLog);
-            await Task.Run(() => WorldConverter.Run(inputPath, outputPath, Version, documents, chunker, isEducation, progress));
+            WorldConverter.Duplicate? remembered = null;
+            Func<string, string, WorldConverter.Duplicate> decide = (path, numbered) => {
+                if (remembered.HasValue) return remembered.Value;
+                return (WorldConverter.Duplicate)Invoke(new Func<WorldConverter.Duplicate>(() => {
+                    bool apply;
+                    var choice = AskDuplicate(path, numbered, out apply);
+                    if (apply) remembered = choice;
+                    return choice;
+                }));
+            };
+            await Task.Run(() => WorldConverter.Run(inputPath, outputPath, Version, documents, chunker, isEducation, progress, decide));
         }
         catch (Exception error)
         {
