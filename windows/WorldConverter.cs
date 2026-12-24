@@ -87,8 +87,11 @@ internal static class WorldConverter
         public bool Archive;
     }
 
+    internal enum Duplicate { Skip, Number, Backup, Cancel }
+
     public static void Run(string source, string selectedOutput, string version, string documents,
-        string chunker, bool education, IProgress<string> progress)
+        string chunker, bool education, IProgress<string> progress,
+        Func<string, string, Duplicate> decide = null)
     {
         source = Path.GetFullPath(source);
         if (!string.IsNullOrEmpty(selectedOutput))
@@ -108,6 +111,7 @@ internal static class WorldConverter
             return;
         }
 
+        var reserved = new HashSet<string>(worlds.Select(w => w.Output), PathComparer);
         var collisions = new HashSet<string>(worlds.GroupBy(world => world.Output, PathComparer)
             .Where(group => group.Count() > 1).Select(group => group.Key), PathComparer);
         int done = 0, skipped = 0, failed = 0;
@@ -120,17 +124,34 @@ internal static class WorldConverter
                 string parent = Path.GetDirectoryName(world.Output);
                 if (Directory.Exists(parent) && IsLink(parent))
                     throw new IOException("保存先がリンクになっています。実体のフォルダを選んでください。");
-                if (Directory.Exists(world.Output) || File.Exists(world.Output))
+                bool replace = false;
+                if (Exists(world.Output))
                 {
-                    if (IsLink(world.Output) || !IsWorld(world.Output, "region"))
-                        throw new IOException("保存先に同じ名前のファイルまたはフォルダがあります。");
-                    skipped++;
-                    progress.Report("スキップ（変換済み） " + world.Output);
-                    continue;
+                    CheckWorld(world.Output);
+                    string numbered = AvailableName(world.Output, reserved);
+                    var choice = decide == null ? Duplicate.Skip : decide(world.Output, numbered);
+                    if (choice == Duplicate.Cancel)
+                    {
+                        progress.Report("変換を中止しました。");
+                        break;
+                    }
+                    if (choice == Duplicate.Skip)
+                    {
+                        skipped++;
+                        progress.Report("スキップ（変換済み） " + world.Output);
+                        continue;
+                    }
+                    if (choice == Duplicate.Number) world.Output = numbered;
+                    else
+                    {
+                        if (worlds.Any(w => WithSeparator(w.Input).StartsWith(WithSeparator(world.Output), StringComparison.OrdinalIgnoreCase)))
+                            throw new IOException("変換元を含むワールドは入れ替えできません。");
+                        replace = true;
+                    }
                 }
 
                 progress.Report("変換中 " + world.Input);
-                Convert(world, parent, chunker);
+                Convert(world, parent, chunker, replace, progress);
                 done++;
                 progress.Report("保存しました " + world.Output);
             }
@@ -189,7 +210,55 @@ internal static class WorldConverter
         return name.Length == 0 ? id : name + " [" + id + "]";
     }
 
-    private static void Convert(World world, string parent, string chunker)
+    private static bool Exists(string path)
+    {
+        try { File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static void CheckWorld(string path)
+    {
+        if (IsLink(path) || !IsWorld(path, "region") ||
+            IsLink(Path.Combine(path, "level.dat")) || IsLink(Path.Combine(path, "region")))
+            throw new IOException("保存先が通常のJava版ワールドではありません。 " + path);
+    }
+
+    private static string AvailableName(string path, HashSet<string> reserved)
+    {
+        for (int n = 2; ; n++)
+        {
+            string next = path + " (" + n + ")";
+            if (!reserved.Contains(next) && !Exists(next)) return next;
+        }
+    }
+
+    internal static string ReplaceWorld(string output, string target)
+    {
+        CheckWorld(target);
+        var parent = Directory.GetParent(target);
+        if (IsLink(parent.FullName)) throw new IOException("保存先がリンクです。");
+        var root = parent.Name.Equals("saves", StringComparison.OrdinalIgnoreCase) ? parent.Parent : parent;
+        string folder = Path.Combine(root.FullName, "MC-Migrate-Backups");
+        Directory.CreateDirectory(folder);
+        if (IsLink(folder)) throw new IOException("バックアップ先がリンクです。");
+        string backup = Path.Combine(folder, Path.GetFileName(target) + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+        if (Exists(backup)) backup += "_" + Guid.NewGuid().ToString("N");
+        Directory.Move(target, backup);
+        try { Directory.Move(output, target); }
+        catch (Exception install)
+        {
+            try { Directory.Move(backup, target); }
+            catch (Exception restore)
+            {
+                throw new IOException("復元できません。元のワールドは " + backup + " にあります。 " + restore.Message, install);
+            }
+            throw new IOException("入れ替えに失敗し、元のワールドを復元しました。 " + install.Message, install);
+        }
+        return backup;
+    }
+
+    private static void Convert(World world, string parent, string chunker, bool replace, IProgress<string> progress)
     {
         string work = Path.Combine(parent, ".chunker-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
@@ -234,7 +303,8 @@ internal static class WorldConverter
                         + Environment.NewLine + tail);
                 }
             }
-            Directory.Move(output, world.Output);
+            if (replace) progress.Report("バックアップ " + ReplaceWorld(output, world.Output));
+            else Directory.Move(output, world.Output);
         }
         finally
         {

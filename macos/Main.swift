@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 private let files = FileManager.default
 private let edition = "java-1.21.4"
@@ -86,7 +87,87 @@ func run(_ program: URL, _ arguments: [String], log: URL) throws {
     }
 }
 
-func convert(_ world: World, engine: URL) throws {
+enum Duplicate { case skip, number, backup, cancel }
+
+final class DuplicatePolicy {
+    var remembered: Duplicate?
+    var cancelled = false
+
+    func decide(_ path: URL, numbered: URL) -> Duplicate {
+        if let remembered = remembered { return remembered }
+        return DispatchQueue.main.sync {
+            let alert = NSAlert()
+            alert.messageText = "同じ名前のワールドがあります"
+            alert.informativeText = path.path
+            let choices = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 30), pullsDown: false)
+            choices.addItems(withTitles: ["スキップ（推奨）", "連番を付けて保存　" + numbered.lastPathComponent,
+                                          "既存ワールドをバックアップして再変換"])
+            choices.selectItem(at: 0)
+            alert.accessoryView = choices
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "今回の変換で、以降の重複にも同じ処理を適用する"
+            alert.addButton(withTitle: "決定")
+            alert.addButton(withTitle: "変換を中止").keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                self.cancelled = true
+                return .cancel
+            }
+            let action = [Duplicate.skip, .number, .backup][choices.indexOfSelectedItem]
+            if alert.suppressionButton?.state == .on { self.remembered = action }
+            return action
+        }
+    }
+}
+
+func occupied(_ url: URL) -> Bool {
+    files.fileExists(atPath: url.path) || (try? files.destinationOfSymbolicLink(atPath: url.path)) != nil
+}
+
+func checkWorld(_ url: URL) throws {
+    let level = try url.appendingPathComponent("level.dat").resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    let region = url.appendingPathComponent("region")
+    guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+          level.isRegularFile == true, level.isSymbolicLink == false,
+          try region.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+          isDirectory(region) else {
+        throw ConversionError("保存先が通常のJava版ワールドではありません。 " + url.path)
+    }
+}
+
+// Same-volume rename only. Never overwrite an entry created during conversion.
+func moveExclusive(_ from: URL, _ to: URL) throws {
+    guard renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) == 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                      userInfo: [NSFilePathErrorKey: to.path])
+    }
+}
+
+func replaceWorld(_ output: URL, target: URL) throws -> URL {
+    try checkWorld(target)
+    let parent = target.deletingLastPathComponent()
+    let root = parent.lastPathComponent.lowercased() == "saves" ? parent.deletingLastPathComponent() : parent
+    let folder = root.appendingPathComponent("MC-Migrate-Backups")
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+        throw ConversionError("バックアップ先がリンクです。")
+    }
+    let date = DateFormatter()
+    date.locale = Locale(identifier: "en_US_POSIX")
+    date.dateFormat = "yyyyMMdd_HHmmss"
+    let base = target.lastPathComponent + "_" + date.string(from: Date())
+    var backup = folder.appendingPathComponent(base)
+    if occupied(backup) { backup = folder.appendingPathComponent(base + "_" + UUID().uuidString) }
+    try moveExclusive(target, backup)
+    do { try moveExclusive(output, target) }
+    catch {
+        do { try moveExclusive(backup, target) }
+        catch { throw ConversionError("復元できません。元のワールドは \(backup.path) にあります。") }
+        throw ConversionError("入れ替えに失敗し、元のワールドを復元しました。 " + error.localizedDescription)
+    }
+    return backup
+}
+
+func convert(_ world: World, engine: URL, replace: Bool, report: (String) -> Void) throws {
     let parent = world.output.deletingLastPathComponent()
     try files.createDirectory(at: parent, withIntermediateDirectories: true)
     let work = parent.appendingPathComponent(".chunker-" + UUID().uuidString)
@@ -119,33 +200,65 @@ func convert(_ world: World, engine: URL) throws {
 
     try run(engine, ["-i", input.path, "-f", "JAVA_1_21_4", "-o", output.path], log: log)
     guard isWorld(output, storage: "region") else { throw ConversionError("変換結果が見つかりません。") }
-    try files.moveItem(at: output, to: world.output)
+    if replace {
+        let backup = try replaceWorld(output, target: world.output)
+        report("バックアップ " + backup.path)
+    } else {
+        try moveExclusive(output, world.output)
+    }
 }
 
 @discardableResult
 func batch(_ source: URL, classroom: Bool, destination: URL?, engine: URL,
-           report: (String) -> Void) throws -> Int {
+           policy: DuplicatePolicy? = nil, report: (String) -> Void) throws -> Int {
     let worlds = try discover(source, classroom: classroom, destination: destination)
     guard !worlds.isEmpty else { throw ConversionError("対象のワールドがありません。") }
     let names = Dictionary(grouping: worlds, by: { $0.output.path.precomposedStringWithCanonicalMapping.lowercased() })
     var done = 0
     var skipped = 0
     var failed = 0
-    for world in worlds {
+    for original in worlds {
+        var world = original
         do {
             guard names[world.output.path.precomposedStringWithCanonicalMapping.lowercased()]?.count == 1 else {
                 throw ConversionError("同じ保存先になるワールドがあります。")
             }
-            if files.fileExists(atPath: world.output.path) {
-                guard isWorld(world.output, storage: "region") else {
-                    throw ConversionError("保存先に同名のファイルまたはフォルダがあります。")
+            let parent = world.output.deletingLastPathComponent()
+            if occupied(parent), try parent.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != false {
+                throw ConversionError("保存先がリンクです。")
+            }
+            var replace = false
+            if occupied(world.output) {
+                try checkWorld(world.output)
+                var index = 2
+                var numbered: URL
+                repeat {
+                    numbered = parent.appendingPathComponent(world.output.lastPathComponent + " (\(index))")
+                    index += 1
+                } while occupied(numbered) || names[numbered.path.precomposedStringWithCanonicalMapping.lowercased()] != nil
+                switch policy?.decide(world.output, numbered: numbered) ?? .skip {
+                case .skip:
+                    skipped += 1
+                    report("既存のためスキップ \(world.output.path)")
+                    continue
+                case .cancel:
+                    report("変換を中止しました。")
+                    return failed
+                case .number:
+                    world = World(input: world.input, output: numbered, archive: world.archive)
+                case .backup:
+                    let target = world.output.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+                    for item in worlds {
+                        let input = item.input.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+                        if input == target || input.hasPrefix(target + "/") {
+                            throw ConversionError("変換元を含むワールドは入れ替えできません。")
+                        }
+                    }
+                    replace = true
                 }
-                skipped += 1
-                report("既存のためスキップ \(world.output.path)")
-                continue
             }
             report("変換中 \(world.input.path)")
-            try convert(world, engine: engine)
+            try convert(world, engine: engine, replace: replace, report: report)
             done += 1
             report("完了 \(world.output.path)")
         } catch {
@@ -172,7 +285,54 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var custom: URL?
     var busy = false
 
+    private func installMenu() {
+        let bar = NSMenu()
+        let appItem = NSMenuItem()
+        bar.addItem(appItem)
+        let menu = NSMenu(title: "MC-Migrate")
+        appItem.submenu = menu
+        menu.addItem(withTitle: "License…", action: #selector(showLicense), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "MC-Migrate を隠す", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        menu.addItem(withTitle: "MC-Migrate を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let edit = NSMenuItem()
+        bar.addItem(edit)
+        let commands = NSMenu(title: "編集")
+        edit.submenu = commands
+        commands.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        commands.addItem(withTitle: "すべて選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        NSApp.mainMenu = bar
+    }
+
+    @objc private func showLicense() {
+        func read(_ name: String) -> String {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "txt"),
+                  let text = try? String(contentsOf: url, encoding: .utf8) else {
+                return "\(name).txt を読み込めません。"
+            }
+            return text
+        }
+        let alert = NSAlert()
+        alert.messageText = "License"
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 340))
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        text.isEditable = false
+        text.isSelectable = true
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.textContainerInset = NSSize(width: 8, height: 8)
+        text.font = .systemFont(ofSize: 13)
+        text.string = "Chunker\n\n" + read("Chunker-LICENSE") + "\n\nMC-Migrate\n\n" + read("LICENSE")
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "閉じる")
+        alert.runModal()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installMenu()
         window.title = "MC-Migrate | Java版 1.21.4"
         window.delegate = self
         sourceMode.addItems(withTitles: ["教育版のワールドを自動で探す", "教育版の保存フォルダを選ぶ", "生徒のフォルダが並ぶ場所を選ぶ"])
@@ -220,6 +380,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { busy ? .terminateCancel : .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { !busy }
 
     var sources: [URL] {
@@ -276,9 +437,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         log.string = ""
         refresh()
         DispatchQueue.global(qos: .userInitiated).async {
+            let policy = DuplicatePolicy()
             for source in sourceFolders {
+                if policy.cancelled { break }
                 do {
-                    try batch(source, classroom: classroom, destination: destination, engine: engine) {
+                    try batch(source, classroom: classroom, destination: destination, engine: engine, policy: policy) {
                         self.append($0)
                     }
                 } catch { self.append("失敗 \(source.path) — \(error.localizedDescription)") }
